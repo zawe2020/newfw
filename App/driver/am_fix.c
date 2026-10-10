@@ -31,9 +31,8 @@ static const t_gain_table gain_table[] = {
 
 #define GAIN_TABLE_SIZE ((uint8_t)(sizeof(gain_table) / sizeof(gain_table[0])))
 
-// AM demodulator starts clipping above ~ -91 dBm (lowered slightly so weak
-// airband carriers get more gain before the detector)
-#define DESIRED_RSSI ((int16_t)((-91 + 160) * 2))
+// AM demodulator starts clipping above ~ -89 dBm (KA52 5.1.2 source value).
+#define DESIRED_RSSI ((int16_t)((-89 + 160) * 2))
 
 // Never attenuate the front end below this gain (guards against collapse).
 #define AM_FIX_MIN_GAIN_DB (-40)

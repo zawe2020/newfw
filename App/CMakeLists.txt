@@ -124,7 +124,7 @@ enable_feature(ENABLE_FLASHLIGHT
     app/flashlight.c
 )
 
-set(ENABLE_AM_FIX FALSE)
+set(ENABLE_AM_FIX TRUE)
 set(ENABLE_CLOSE_CALL TRUE)
 enable_feature(ENABLE_AM_FIX
     driver/am_fix.c
