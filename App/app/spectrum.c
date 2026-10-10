@@ -94,13 +94,10 @@ static uint16_t SpectrumSleepMs = 0;
 static uint8_t  Noislvl_OFF = NoisLvl;
 static uint8_t  Noislvl_ON = 48 - 13;
 // KA52M clone state: cross-visit candidate persistence (nested 2x confirm),
-// GLITCH threshold (0 = gate disabled) and NOISE HYST (tab defaults 15/13),
-// plus the vendor-relative floor tracker (IIR, 0 = uninitialised).
+// GLITCH threshold (0 = gate disabled) and NOISE HYST (tab defaults 15/13).
 static uint32_t scanVisitCandidate = 0;
 static uint8_t  GlitchThr = 15;
 static uint8_t  NoiseHyst = 13;
-static uint16_t scanFloorIIR = 0;
-#define SCAN_REL_MARGIN_RAW 10 // vendor re-read stability window (5 dB)
 static uint16_t osdPopupSetting = 500;      
 static uint16_t UOO_trigger = 15;
 static uint8_t  AUTO_KEYLOCK = AUTOLOCK_OFF;
@@ -1582,7 +1579,6 @@ static void RelaunchScan() {
     InitScan();
     //ToggleRX(false);
     scanVisitCandidate = 0; // user-initiated restart: drop the pending candidate
-    scanFloorIIR = 0; // floor re-adopts on the next sweep visit
     scanInfo.rssiMin = RSSI_MAX_VALUE;
     gIsPeak = false;
     ScanAgcHold(); // sweep restarts: pin gain for comparable steps
@@ -1596,14 +1592,6 @@ static void RelaunchScan() {
 uint8_t  BK4819_GetExNoiseIndicator(void)
 {
 	return BK4819_ReadRegister(BK4819_REG_65) & 0x007F;
-}
-
-// KA52M floor tracker (vendor FUN_080135f2 tail): running average of the
-// sweep floor. Drops fast while a peak holds the audio (signal gone),
-// rises slowly (IIR /8) otherwise; adopts the first visit after a restart.
-static void UpdateScanFloor(uint16_t rssi) {
-    if (scanFloorIIR == 0 || (gIsPeak && rssi < scanFloorIIR)) scanFloorIIR = rssi;
-    else scanFloorIIR = (uint16_t)((scanFloorIIR * 7u + rssi) / 8u);
 }
 
 static void UpdateNoiseOff(){
@@ -1638,53 +1626,46 @@ static void UpdateScanInfo() {
 static void Measure() {
     static int16_t previousRssi = 0;
     static bool isFirst = true;
-    // KA52M nested confirm (vendor FUN_080135f2 outer + FUN_08006404 inner):
-    // one Measure call = one sweep visit of this frequency. The per-visit
-    // series (over-gate read + one 10 ms re-read held within 10 raw counts)
-    // yields a candidate; the candidate must repeat on the next loop visit
-    // (scanVisitCandidate) before the scan opens on it. The gate is
-    // max(absolute dBm trigger, IIR floor + 10); the persistence slot is
-    // cleared on any confirmed-different outcome (open, below-gate visit
-    // of the SAME frequency) and in RelaunchScan; below-gate visits of
-    // other frequencies must NOT clear it (they are the normal case between
-    // the two visits of the candidate).
+    // Nested confirm (KA52M FUN_080135f2 outer + FUN_08006404 inner):
+    // one Measure call = one sweep visit of this frequency. Three
+    // consecutive over-floor reads (10 ms apart) yield a candidate; the
+    // candidate must repeat on the next loop visit (scanVisitCandidate)
+    // before the scan opens on it. The gate is the absolute dBm trigger
+    // (user line); the persistence slot is cleared on any
+    // confirmed-different outcome (open, below-gate visit of the SAME
+    // frequency) and in RelaunchScan; below-gate visits of other
+    // frequencies must NOT clear it (they are the normal case between the
+    // two visits of the candidate).
     uint16_t rssi = scanInfo.rssi = GetRssi();
     UpdateScanInfo();
     if (scanInfo.f % 1300000 == 0 || IsBlacklisted(scanInfo.f)) rssi = scanInfo.rssi = 0;
-    UpdateScanFloor(rssi); // every visit feeds the floor tracker
     if (isFirst) {
         previousRssi = rssi;
         gIsPeak      = false;
         isFirst      = false;
         scanVisitCandidate = 0;
     }
-    // Vendor-relative open gate (KA52M FUN_080135f2 tail): the scan opens on
-    // current-vs-tracked-floor, not on the absolute trigger alone. The dBm
-    // trigger stays as the lower bound (user line); the floor term (+10 raw
-    // = 5 dB, the vendor re-read stability window) throttles the candidate
-    // rate so the cross-visit persistence slot is not thrashed by a new
-    // candidate on every step of a crowded band.
     const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-    const uint16_t relGate = scanFloorIIR + SCAN_REL_MARGIN_RAW;
-    const uint16_t gate = thrRssi > relGate ? thrRssi : relGate;
-    if (!gIsPeak && rssi >= gate && rssi > 0) {
+    if (!gIsPeak && rssi >= thrRssi && rssi > 0) {
         SYSTEM_DelayMs(10);
-        const uint16_t rssi2 = scanInfo.rssi = GetRssi();
-        // Vendor stability check: one re-read must hold within 10 raw counts
-        // (5 dB) of the first read. Steady carriers confirm; spikes die here.
-        if (rssi2 + SCAN_REL_MARGIN_RAW >= rssi) {
-            if (scanVisitCandidate == scanInfo.f) {
-                peak.f = scanInfo.f;
-                peak.i = scanInfo.i;
-                gIsPeak = true;
-                UpdateNoiseOff();
-                scanVisitCandidate = 0;
-            } else {
-                scanVisitCandidate = scanInfo.f;
+        const uint16_t rssi2 = GetRssi();
+        if (rssi2 >= thrRssi) {
+            SYSTEM_DelayMs(10);
+            const uint16_t rssi3 = scanInfo.rssi = GetRssi();
+            if (rssi3 >= thrRssi) {
+                if (scanVisitCandidate == scanInfo.f) {
+                    peak.f = scanInfo.f;
+                    peak.i = scanInfo.i;
+                    gIsPeak = true;
+                    UpdateNoiseOff();
+                    scanVisitCandidate = 0;
+                } else {
+                    scanVisitCandidate = scanInfo.f;
+                }
             }
         }
     }
-    else if (rssi < gate && scanVisitCandidate == scanInfo.f) {
+    else if (rssi < thrRssi && scanVisitCandidate == scanInfo.f) {
         // Same frequency, now below gate: the candidate is gone.
         scanVisitCandidate = 0;
     }
