@@ -1596,6 +1596,9 @@ static void UpdateScanInfo() {
 static void Measure() {
     static int16_t previousRssi = 0;
     static bool isFirst = true;
+    // KA52M 3-strike confirm (vendor FUN_08006404: 3 consecutive over-floor
+    // reads declare a hit; counter resets on any below-floor read).
+    static uint8_t overCount = 0;
     uint16_t rssi = scanInfo.rssi = GetRssi();
     UpdateScanInfo();
     if (scanInfo.f % 1300000 == 0 || IsBlacklisted(scanInfo.f)) rssi = scanInfo.rssi = 0;
@@ -1603,26 +1606,33 @@ static void Measure() {
         previousRssi = rssi;
         gIsPeak      = false;
         isFirst      = false;
+        overCount    = 0;
     }
     // Explicit -dBm floor: rssiTriggerLevelUp stores dBm + 120, so the
     // matching REG_67 level is (stored + 40) * 2 counts (0.5 dB each).
     // A signal at or above the floor is a hit; no rising-edge or DYN SQL.
+    // Strike 1 additionally requires the flank (rssi > previous + 6): without
+    // it a floor set below the noise fires on every step and the scan jumps
+    // to noise constantly. Strikes 2-3 need only over-floor, so steady
+    // carriers confirm while noise spikes die at strike 1-2.
     const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-    // Require the signal to be at/above the floor AND still rising: without
-    // the flank a floor set below the noise fires on every step and the scan
-    // jumps to noise constantly.
     if (!FastSpeed && !gIsPeak && rssi >= thrRssi && rssi > 0 &&
-        rssi > previousRssi + 6) {
+        (overCount > 0 || rssi > previousRssi + 6)) {
         SYSTEM_DelayMs(10);
         const uint16_t rssi2 = scanInfo.rssi = GetRssi();
         if (rssi2 >= thrRssi) {
-            peak.f = scanInfo.f;
-            peak.i = scanInfo.i - 1;
-            gIsPeak = true;
-            UpdateNoiseOff();
+            if (++overCount >= 3) {
+                peak.f = scanInfo.f;
+                peak.i = scanInfo.i - 1;
+                gIsPeak = true;
+                UpdateNoiseOff();
+                overCount = 0;
+            }
         }
+        else overCount = 0;
         scanInfo.rssi = rssi2;
     }
+    else if (rssi < thrRssi) overCount = 0;
     if (!gIsPeak || !isListening) previousRssi = rssi;
     else if (rssi < previousRssi) previousRssi = rssi;
 

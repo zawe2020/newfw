@@ -762,7 +762,7 @@ void RADIO_SetModulation(ModulationMode_t modulation)
             BK4819_WriteRegister(0x42, 0x6f5c);
             BK4819_WriteRegister(0x2a, 0x7434);
             BK4819_WriteRegister(0x4A, (reg_4A_cache & ~127U) | 60); // KA52M AM set
-            BK4819_WriteRegister(0x2B, 0x0400); // FAGCI: HP filter off, LP on, de-emph on
+            BK4819_WriteRegister(0x2B, gSetting_rx_hpf ? 0x0000 : 0x0400); // FAGCI: HP filter (KA52M RxHPF toggle), LP on, de-emph on
             BK4819_WriteRegister(0x2F, 0x9990); // FAGCI: AM filter
             AUDIO_ApplyAMProfile(gSetting_set_audio_am);
             BK4819_SetFilterBandwidth(RADIO_GetAMFilterBandwidth(gRxVfo), true);

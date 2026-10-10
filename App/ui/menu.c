@@ -97,6 +97,7 @@ const t_menu_item MenuList[] =
     {"BatCal",      MENU_BATCAL        },
     {"BatTyp",      MENU_BATTYP        },
     {"Reset",       MENU_RESET         },
+    {"RxHPF",       MENU_RXHPF         },
     {"",            0xff               }
 };
 
@@ -516,6 +517,7 @@ void UI_DisplayMenu(void)
             break;
         case MENU_STE:
         case MENU_D_ST:
+        case MENU_RXHPF:
 #ifdef ENABLE_FEAT_F4HWN
         #ifdef ENABLE_FEAT_F4HWN_RX_TX_TIMER //calypso
         case MENU_SET_TMR:
