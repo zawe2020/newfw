@@ -522,7 +522,7 @@ static void SetFScan(uint32_t f)
 
 // Spectrum related
 
-static bool IsPeakOverOpenLevel()
+static uint16_t GetOpenLevel()
 {
     uint16_t openLevel = settings.rssiTriggerLevel;
     if (openLevel <= (uint16_t)(RSSI_MAX_VALUE - LISTEN_OPEN_HYST_RSSI))
@@ -530,7 +530,12 @@ static bool IsPeakOverOpenLevel()
     else
         openLevel = RSSI_MAX_VALUE;
 
-    return peak.rssi >= openLevel;
+    return openLevel;
+}
+
+static bool IsPeakOverOpenLevel()
+{
+    return peak.rssi >= GetOpenLevel();
 }
 
 static bool IsListeningSignalPresent(uint16_t rssi)
@@ -664,6 +669,18 @@ uint16_t GetRssi()
     BK4819_GetRSSI();
     uint16_t rssi = BK4819_GetRSSI();
     return rssi;
+}
+
+// KA52M-style open confirmation: before the squelch opens, re-read the exact
+// peak frequency and require the signal to still be there (stability window
+// of 10 raw units, like the stock scanner's second read). A lone noise spike
+// at the end of a sweep no longer opens the audio with no carrier present.
+static bool ConfirmPeakOpen(uint16_t openLevel)
+{
+    SetF(peak.f);
+    SYSTEM_DelayMs(20);
+    uint16_t rssi2 = GetRssi();
+    return rssi2 != 0 && rssi2 + 10 >= peak.rssi && rssi2 >= openLevel;
 }
 
 static void ToggleAudio(bool on)
@@ -1643,7 +1660,10 @@ static void BuildSpectrumTopY(uint8_t *topY, uint8_t bars)
 static void BuildCurrentSpectrumTopY(uint8_t *topY)
 {
 #ifdef ENABLE_FEAT_F4HWN
-    uint16_t steps = GetStepsCount();
+    // The bar row must match the number of points in the ACTIVE sweep
+    // (channels: number of valid channels; bands: computed count).
+    uint16_t steps = scanInfo.measurementsCount ? scanInfo.measurementsCount
+                                                : GetStepsCount();
     // max bars at 128 to correctly draw larger numbers of samples
     uint8_t bars = (steps > 128) ? 128 : steps;
 #else
@@ -1752,6 +1772,40 @@ static void DrawF(uint32_t f)
     // Left-aligned (End == Start = 43) so it does not collide with BW at x=108.
     UI_PrintStringSmallNormal(String, 43, 43, 0);
 
+    // Row-0 context tag at the far left: channel name (channel scan), band
+    // name (band scan) or the current frequency band (range scan). The small
+    // font advances 7 px per char and the frequency starts at x=43, so the
+    // tag is capped at 5 characters.
+    {
+        char ctx[8];
+        ctx[0] = '\0';
+        if (scanSource == SCAN_SRC_CHANNELS)
+        {
+            char name[16];
+            SETTINGS_FetchChannelName(name, scanChannel);
+            if (name[0] == '\0')
+            {
+                snprintf(ctx, sizeof(ctx), "CH%u", (unsigned)scanChannel);
+                ctx[5] = '\0';
+            }
+            else
+                snprintf(ctx, sizeof(ctx), "%.5s", name);
+        }
+        else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+        {
+            snprintf(ctx, sizeof(ctx), "%.5s", scanBands[scanBandIndex].name);
+        }
+        else
+        {
+            static const char *bandNames[7] = {"50M", "108M", "137M", "174M", "350M", "400M", "470M"};
+            FREQUENCY_Band_t band = FREQUENCY_GetBand(currentFreq);
+            if (band != BAND_NONE)
+                snprintf(ctx, sizeof(ctx), "%s", bandNames[band]);
+        }
+        if (ctx[0] != '\0')
+            UI_PrintStringSmallNormal(ctx, 0, 0, 0);
+    }
+
     sprintf(String, "%3s", gModulationStr[settings.modulationType]);
     GUI_DisplaySmallest(String, 116, 1, false, true);
     sprintf(String, "%4sk", bwOptions[settings.listenBw]);
@@ -1767,18 +1821,36 @@ static void DrawNums()
 
     if (currentState == SPECTRUM)
     {
+        if (scanSource == SCAN_SRC_CHANNELS)
+            sprintf(String, "%uCH", (unsigned)scanChannelCount);
+        else
+        {
 #ifdef ENABLE_SCAN_RANGES
-        sprintf(String, "%ux", gScanRangeStart ? GetStepsCountDisplay() : GetStepsCount());
+            sprintf(String, "%ux", gScanRangeStart ? GetStepsCountDisplay() : GetStepsCount());
 #else
-        sprintf(String, "%ux", GetStepsCount());
+            sprintf(String, "%ux", GetStepsCount());
 #endif
+        }
         GUI_DisplaySmallest(String, 0, 1, false, true);
         sprintf(String, "%u.%02uk", GetScanStep() / 100, GetScanStep() % 100);
         GUI_DisplaySmallest(String, 0, 7, false, true);
 
     }
 
-    if (IsCenterMode())
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        // Channel scan: show the active scan list and the position within
+        // the sweep instead of a meaningless first..last frequency range.
+        if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
+            sprintf(String, "SL ALL");
+        else
+            sprintf(String, "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
+        GUI_DisplaySmallest(String, 0, 49, false, true);
+
+        sprintf(String, "%u/%u", (unsigned)(scanInfo.i + 1), (unsigned)scanChannelCount);
+        GUI_DisplaySmallest(String, 48, 49, false, true);
+    }
+    else if (IsCenterMode())
     {
         sprintf(String, "%u.%05u \x7F%u.%02uk", currentFreq / 100000,
                 currentFreq % 100000, settings.frequencyChangeStep / 100,
@@ -1859,6 +1931,9 @@ static void DrawRssiTriggerLevel(const uint8_t *topY)
 
 static void DrawTicks()
 {
+    if (scanSource == SCAN_SRC_CHANNELS)
+        return;   // channel list has no linear frequency span
+
     uint32_t f = GetFStart();
     uint32_t span = GetFEnd() - GetFStart();
     uint32_t step = span / 128;
@@ -2108,7 +2183,8 @@ static void RenderStatus()
 
 static void RenderSpectrum()
 {
-    uint16_t steps = GetStepsCount();
+    uint16_t steps = scanInfo.measurementsCount ? scanInfo.measurementsCount
+                                                : GetStepsCount();
     uint8_t arrowX = (steps > 1) ? (uint8_t)(128u * peak.i / (steps - 1)) : 0;
     uint8_t topY[128];
 
@@ -2116,7 +2192,9 @@ static void RenderSpectrum()
     DrawTicks();
     DrawArrow(arrowX);
     DrawSpectrumCurve(topY);
-    DrawF(peak.f);
+    // Live frequency (the old code showed the stale peak from the previous
+    // sweep, so during scanning the display never followed the sweep).
+    DrawF(scanInfo.f);
     DrawNums();
     DrawRssiTriggerLevel(topY);
 }
@@ -2422,7 +2500,7 @@ static void UpdateScan()
         preventKeypress = false;
 
         UpdatePeakInfo();
-        if (IsPeakOverOpenLevel())
+        if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
         {
             ToggleRX(true);
             TuneToPeak();
@@ -2451,7 +2529,7 @@ static void UpdateScan()
     preventKeypress = false;
 
     UpdatePeakInfo();
-    if (IsPeakOverOpenLevel())
+    if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
     {
         ToggleRX(true);
         TuneToPeak();
@@ -2690,6 +2768,9 @@ void APP_RunSpectrum()
     SPECTRUM_LoadParams();
     manualSetFlag = false;
     scanFloor = 0;
+    // No stale gate from the EEPROM: the first sweep must learn the noise
+    // floor before anything can open (prevents an instant noise-open).
+    settings.rssiTriggerLevel = RSSI_MAX_VALUE;
 
     // Sweep source requested by F+6/F+7/F+8 or the Quick Menu.
     scanSource = requestedScanSource;
