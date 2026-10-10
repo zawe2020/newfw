@@ -157,6 +157,9 @@ static AutoSensitivityProfile autoSensitivity = AUTO_SENS_NORMAL;
 #define LISTEN_DROP_EXIT_RSSI   20   // 10 dB abrupt drop => leave RX
 static uint8_t listenLowCount = 0;
 static uint16_t listenPrevRssi = RSSI_MAX_VALUE;
+#define NOISE_LVL_OFF       48   // stock KA52M NOISE LVL default (0..127)
+#define NOISE_RELEASE_TICKS 3    // ~1 s of continuous static => release
+static uint8_t noiseHighCount = 0;
 static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 
 // --- KA52M DynSQL gate + sweep sources -----------------------------------
@@ -165,6 +168,7 @@ static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 // range around the VFO, memory channels of the active scan list, or band
 // entries stored in the last SPECTRUM_MAX_BANDS channel slots.
 static uint16_t scanFloor = 0;
+static ModulationMode_t scanBaseModulation = MODULATION_FM; // VFO demod at entry
 
 enum
 {
@@ -637,11 +641,38 @@ uint32_t GetFEnd()
     return currentFreq + GetBW();
 }
 
+// Modulation stored in a memory channel record: byte 11 high nibble, the same
+// layout RADIO_ConfigureChannel reads for the main screen.
+static ModulationMode_t FetchChannelModulation(uint16_t channel)
+{
+    uint8_t flags = 0;
+    PY25Q16_ReadBuffer(ADRESS_CHANNELS + channel * 16 + 11, &flags, 1);
+    uint8_t mod = flags >> 4;
+    return (mod < MODULATION_UKNOWN) ? (ModulationMode_t)mod : MODULATION_FM;
+}
+
 static void TuneToPeak()
 {
     scanInfo.f = peak.f;
     scanInfo.rssi = peak.rssi;
     scanInfo.i = peak.i;
+
+    // Demodulate what we lock: memory channels carry their modulation in the
+    // record; the civil airband is always AM; everything else keeps (or
+    // restores) the modulation the scan was started with.
+    ModulationMode_t wanted = settings.modulationType;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        wanted = FetchChannelModulation(scanChannel);
+    if (scanInfo.f >= 10800000u && scanInfo.f <= 13700000u)
+        wanted = MODULATION_AM;
+    else if (wanted == MODULATION_AM && scanBaseModulation != MODULATION_AM)
+        wanted = scanBaseModulation;
+    if (wanted != settings.modulationType)
+    {
+        settings.modulationType = wanted;
+        RADIO_SetModulation(wanted);
+    }
+
     SetF(scanInfo.f);
 }
 
@@ -682,18 +713,26 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     uint16_t rssi2 = GetRssi();
     SYSTEM_DelayMs(20);
     uint16_t rssi3 = GetRssi();
+    SYSTEM_DelayMs(20);
+    uint16_t rssi4 = GetRssi();
 
-    // The carrier must still be there, above the gate, and STABLE between the
-    // two confirm reads: static noise fluctuates far more than 4 raw units
-    // (2 dB) over 20 ms, a real carrier does not. This is what keeps the
-    // squelch closed on noise-only channels even with a low DynSQL D.
-    if (rssi2 == 0 || rssi3 == 0)
+    // The carrier must still be there, above the gate, and STABLE across the
+    // three confirm reads (60 ms): static noise fluctuates far more than 4
+    // raw units (2 dB) over that window, a real carrier does not. This is
+    // what keeps the squelch closed on noise-only channels even with a low
+    // DynSQL D.
+    if (rssi2 == 0 || rssi3 == 0 || rssi4 == 0)
         return false;
-    if (rssi2 < openLevel || rssi3 < openLevel)
+    if (rssi2 < openLevel || rssi3 < openLevel || rssi4 < openLevel)
         return false;
     if (rssi2 + 10 < peak.rssi)
         return false;
-    return (rssi2 > rssi3 ? rssi2 - rssi3 : rssi3 - rssi2) <= 4;
+    uint16_t lo = rssi2, hi = rssi2;
+    if (rssi3 < lo) lo = rssi3;
+    if (rssi3 > hi) hi = rssi3;
+    if (rssi4 < lo) lo = rssi4;
+    if (rssi4 > hi) hi = rssi4;
+    return (hi - lo) <= 4;
 }
 
 static void ToggleAudio(bool on)
@@ -2018,12 +2057,30 @@ static void OnKeyDown(uint8_t key) {
             redrawStatus = true;
             break;
         }
-        // CHANNEL mode: jump the sweep to the previous/next channel.
-        if (scanSource == SCAN_SRC_CHANNELS && scanChannelCount > 1)
+        // CHANNEL mode: the arrows pick the scan list (SL1..SL50, then ALL)
+        // and the sweep restarts on it. KEY_1 remains the skip button.
+        if (scanSource == SCAN_SRC_CHANNELS)
         {
-            scanChannel = StepScanChannel(GetDirection(key) ? 1 : -1);
-            scanChannelPending = true;
-            RelaunchScan();
+            const uint8_t prev = gEeprom.SCAN_LIST_DEFAULT;
+            uint8_t list = prev;
+            if (GetDirection(key))
+                list = (list >= MR_CHANNELS_LIST + 1) ? 1 : (uint8_t)(list + 1);
+            else
+                list = (list <= 1) ? (uint8_t)(MR_CHANNELS_LIST + 1) : (uint8_t)(list - 1);
+
+            gEeprom.SCAN_LIST_DEFAULT = list;
+            LoadScanChannels();
+            if (scanChannelCount == 0)
+            {
+                // List is empty: keep the previous selection.
+                gEeprom.SCAN_LIST_DEFAULT = prev;
+                LoadScanChannels();
+            }
+            else
+            {
+                SETTINGS_SaveSettings();
+                RelaunchScan();
+            }
             redrawScreen = true;
             redrawStatus = true;
             break;
@@ -2620,10 +2677,31 @@ static void UpdateListening()
     }
     listenPrevRssi = scanInfo.rssi;
 
+    // Stock KA52M noise gate (NOISE LVL 48): a lock parked on demodulated
+    // static is not a voice carrier. After ~1 s of continuous noise the scan
+    // releases instead of holding the channel until a manual SKIP. AM is
+    // exempt: the chip noise indicator is not meaningful there and airband
+    // weak signals must never be dropped.
+    const bool noiseHigh =
+        settings.modulationType != MODULATION_AM &&
+        (BK4819_ReadRegister(BK4819_REG_65) & 0x007F) > NOISE_LVL_OFF;
+    if (!noiseHigh)
+        noiseHighCount = 0;
+
     bool keepListening = monitorMode;
     if (!keepListening)
     {
-        if (abruptDrop)
+        if (noiseHigh)
+        {
+            noiseHighCount++;
+            if (noiseHighCount < NOISE_RELEASE_TICKS)
+            {
+                listenT = 320;
+                return;             // parked on static: wait one more tick
+            }
+            noiseHighCount = 0;     // sustained static: release below
+        }
+        else if (abruptDrop)
         {
             listenLowCount = 0;
             keepListening = false;
@@ -2810,6 +2888,7 @@ void APP_RunSpectrum()
 
     ToggleRX(true), ToggleRX(false); // hack to prevent noise when squelch off
     RADIO_SetModulation(settings.modulationType = gTxVfo->Modulation);
+    scanBaseModulation = settings.modulationType;
 
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
     BK4819_SetFilterBandwidth(settings.listenBw, false);
