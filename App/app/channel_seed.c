@@ -229,6 +229,6 @@ void CHANNEL_SEED_Run(void)
     for (uint16_t i = 0; i < nCV; i++) SeedWriteName(CH_BASE_CIVIL + i, "CIV");
     for (uint16_t i = 0; i < nML; i++) SeedWriteName(CH_BASE_MIL + i, "MIL");
 
-    // Enable the four seeded scan lists (persisted by the spectrum settings).
-    SCANLISTS_EnableRange(SL_ALL);
+    // Scan-list enable lives in the old spectrum engine; the replacement
+    // engine has no scan lists (the per-channel attributes are still seeded).
 }

@@ -213,29 +213,23 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
             }
             break;
         case KEY_6:
-            Spectrum_state = SCAN_RANGE_MODE;
-            gEeprom.CURRENT_STATE = 2;
             APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
 
         case KEY_7:
-            Spectrum_state = CHANNEL_MODE;
-            gEeprom.CURRENT_STATE = 2;
             APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
 
         case KEY_8:
-            Spectrum_state = SCAN_BAND_MODE;
-            gEeprom.CURRENT_STATE = 2;
             APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
 
         case KEY_9:
-            // F+9: KA52M FREQ entry - range scan centered on the current VFO.
-            SPECTRUM_EnterFreqCentered(gTxVfo->freq_config_RX.Frequency);
+            // F+9: spectrum scan (the new engine has its own FREQ input).
+            APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
         case KEY_UP:
@@ -615,18 +609,8 @@ static bool MAIN_QuickMenu(void)
 
     switch (sel) {
         case 0:
-            Spectrum_state = CHANNEL_MODE;
-            gEeprom.CURRENT_STATE = 2;
-            APP_RunSpectrum();
-            break;
         case 1:
-            Spectrum_state = SCAN_BAND_MODE;
-            gEeprom.CURRENT_STATE = 2;
-            APP_RunSpectrum();
-            break;
         case 2:
-            Spectrum_state = SCAN_RANGE_MODE;
-            gEeprom.CURRENT_STATE = 2;
             APP_RunSpectrum();
             break;
         case 3:

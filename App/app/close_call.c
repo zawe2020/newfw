@@ -45,7 +45,6 @@
 #include "misc.h"
 #include "radio.h"
 #include "settings.h"
-#include "spectrum.h"
 #include "ui/helper.h"
 #include "ui/inputbox.h"
 #include "ui/main.h"
@@ -113,7 +112,8 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 
 // Capture threshold model (KA52M DynSQL, shared with the spectrum): every
 // context gates on its own tracked REG_67 noise baseline plus the shared
-// DynSQL offset (UP/DOWN, shown as D<n>; 50 = OFF falls back to UOO_trigger).
+// DynSQL offset (UP/DOWN, shown as D<n>; 50 = OFF falls back to the
+// DynSQL Off delta).
 // There is no absolute dBm gate: weak carriers (e.g. aircraft at -140 dBm)
 // open as long as they stand clear of the locally tracked floor, exactly like
 // the stock 5.9.w engine. CC_GateRssi() builds the gate from the baseline of
@@ -390,6 +390,69 @@ static void CC_Render(void);
 static void CC_SquelchFromConfig(void);
 static void CC_ApplyDim(void);
 
+// ============================================================
+// Shared KA52M DynSQL capture threshold
+// ============================================================
+// Close Call owns the DynSQL value (the spectrum engine has its own trigger
+// model), persisted in its own 8-byte flash record so UP/DOWN adjustments
+// survive a power cycle.
+#define CC_PARAMS_ADDR  0x00A160u   // free record right after the settings block
+#define CC_PARAMS_MAGIC 0x31444443u // "CDD1"
+
+static uint16_t ccDynSql    = 10;   // capture offset above the noise baseline
+static uint16_t ccDynSqlOff = 20;   // fallback delta used while 50 = OFF (DYN)
+
+static uint16_t SPECTRUM_GetDynSql(void)
+{
+    return ccDynSql;
+}
+
+static uint16_t SPECTRUM_DynSqlDelta(void)
+{
+    // 50 = OFF: fall back to the editable "DynSQL Off" delta.
+    return (ccDynSql == 50) ? ccDynSqlOff : ccDynSql;
+}
+
+static void SPECTRUM_AdjustDynSql(int8_t dir)
+{
+    // Steps: 1 up to 20, then 5; 50 = OFF, wraps both ways (vendor model).
+    if (dir >= 0) {
+        const uint16_t step = (ccDynSql >= 20) ? 5 : 1;
+        if (ccDynSql >= 50) ccDynSql = 0;
+        else ccDynSql = (uint16_t)((ccDynSql + step > 50) ? 50 : ccDynSql + step);
+    } else {
+        const uint16_t step = (ccDynSql <= 20) ? 1 : 5;
+        if (ccDynSql <= 0) ccDynSql = 50;
+        else ccDynSql = (uint16_t)((ccDynSql < step) ? 0 : ccDynSql - step);
+    }
+}
+
+static void SPECTRUM_SaveParams(void)
+{
+    uint8_t rec[8];
+    rec[0] = (uint8_t)(CC_PARAMS_MAGIC & 0xFF);
+    rec[1] = (uint8_t)((CC_PARAMS_MAGIC >> 8) & 0xFF);
+    rec[2] = (uint8_t)((CC_PARAMS_MAGIC >> 16) & 0xFF);
+    rec[3] = (uint8_t)((CC_PARAMS_MAGIC >> 24) & 0xFF);
+    rec[4] = (uint8_t)ccDynSql;
+    rec[5] = (uint8_t)ccDynSqlOff;
+    rec[6] = 0;
+    rec[7] = 0;
+    PY25Q16_WriteBuffer(CC_PARAMS_ADDR, rec, sizeof(rec), false);
+}
+
+static void CC_LoadDynSql(void)
+{
+    uint8_t rec[8];
+    PY25Q16_ReadBuffer(CC_PARAMS_ADDR, rec, sizeof(rec));
+    const uint32_t magic = (uint32_t)rec[0] | ((uint32_t)rec[1] << 8) |
+                           ((uint32_t)rec[2] << 16) | ((uint32_t)rec[3] << 24);
+    if (magic == CC_PARAMS_MAGIC && rec[4] <= 50 && rec[5] <= 50) {
+        ccDynSql    = rec[4];
+        ccDynSqlOff = rec[5];
+    }
+}
+
 // KA52M DynSQL gate for the current context: the tracked noise baseline plus
 // the shared DynSQL offset. Returns 0 while the baseline is not measured yet;
 // callers treat 0 as permissive (no gate).
@@ -404,9 +467,9 @@ static void CC_LoadPersisted(void)
     if (gEeprom.field8_0xb < CC_PRESET_COUNT) {
         ccPreset = gEeprom.field8_0xb;
     }
-    // The capture threshold is the shared KA52M DynSQL value (spectrum params,
-    // UP/DOWN adjusts it from here too), so nothing threshold-related is
-    // stored in the Close Call EEPROM fields any more.
+    // The capture threshold is the Close Call-owned KA52M DynSQL value,
+    // persisted in its own flash record (UP/DOWN adjusts it here).
+    CC_LoadDynSql();
 }
 
 static void CC_SavePersisted(void)
