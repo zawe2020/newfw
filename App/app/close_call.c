@@ -127,21 +127,8 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 #define CC_AIR_SWEEP_SETTLE_US  1200    // settle before each RSSI read
 #define CC_AIR_SWEEP_CHUNK      24u     // steps per loop pass (keys stay alive)
 #define CC_AIR_SWEEP_QUIET_MS   2000u   // counter silence before a sweep starts
-// ---- Peak-centring search (see CC_WalkPeak) -----------------------------
-// All values are 10 Hz units. The coarse pass runs on the WIDE RF filter
-// (7.0 kHz, REG_43) so a carrier tens of kHz off is still visible; it brackets
-// the carrier down to +/-CC_CENTER_COARSE_FINE. The fine pass switches to the
-// NARROW RF filter (4.0 kHz), whose steeper peak resolves the centre far better,
-// and walks the last stretch down to CC_CENTER_FINE.
-#define CC_CENTER_STEP         200     // coarse pass first step: 2 kHz
-#define CC_CENTER_SPAN         25600   // coarse pass gives up past +/-256 kHz
-#define CC_CENTER_COARSE_FINE  100     // coarse pass bracket: 1 kHz
-#define CC_CENTER_FINE_STEP    100     // fine pass first step: 1 kHz
-#define CC_CENTER_FINE_SPAN    400     // fine pass gives up past +/-4 kHz
-#define CC_CENTER_FINE         25      // final bracket: 250 Hz
-#define CC_CENTER_MAX_BISECT   10      // hard cap on bisection rounds
-#define CC_CENTER_PROBE_US     4000    // settle before each probe read
-#define CC_CENTER_CONFIRM_US   8000    // settle before the confirming read
+// (The old peak-centring walk is gone: the KA52M scanner locks the measured
+// counter word verbatim - see CC_Verify and CC_LockOn.)
 #define CC_FAIL_PATH_TOGGLE     2       // consecutive verify fails -> switch LNA path
 #define CC_FAIL_AUTOBLOCK       3       // consecutive verify fails -> auto-block
 #define CC_CAP_ESCALATE_MS      5000    // 2nd cap of same freq: longer suppression
@@ -307,7 +294,6 @@ static uint16_t ccAgeMs        = 0;     // time since the last counter hit / loc
 static uint16_t ccThrHintMs    = 0;     // transient "DSQL: n" overlay timer
 static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKIP/BLOCK)
 static uint16_t ccHintMs       = 0;     // transient message timer
-static char     ccTuneMsg[20]  = "";    // live fine-tune readout ("TUNE +2.0k -76dBm")
 static uint16_t ccSilentMs     = 0;     // sustained inaudible time while locked
 static uint16_t ccLiveRssi     = 0;     // raw REG_67 sample for the live dBm row
 static uint16_t ccAirFloor    = 0;      // airband AM noise floor (REG_67 at max gain);
@@ -355,15 +341,6 @@ static uint16_t ccStaleLatchAge   = 0;  // loop iterations spent ignoring it
 // once the carrier is sustainedly gone. Flash is only written once, on exit,
 // so a power loss mid-hold simply loses the tune.
 static bool ccTuned = false;    // a verified signal was programmed into the VFO
-
-// Fine-tune while locked: when the held carrier fades toward the user's
-// threshold, re-sweep the verify probe offsets around the tuned frequency and
-// slide to the strongest reading (catches drifting/off-center captures without
-// leaving the CC screen). Engagement margin is -10 dBm from the squelch floor
-// (user request), re-swept at most once per second while weak.
-#define CC_FINETUNE_MARGIN    20        // 10 dBm below the floor (0.5 dB/LSB)
-#define CC_FINETUNE_RETRY_MS  1000
-static uint16_t ccFineTuneMs  = 0;
 
 // Backlight dim: 4 levels cycled with the F key, plus a two-stage auto-dim
 // (full -> half after CC_DIM1_MS idle, half -> off after another CC_DIM2_MS).
@@ -845,16 +822,6 @@ static void CC_ArmScan(void)
     CC_RestartCounter();
 }
 
-// Live fine-tune readout helper: offset in kHz (10 Hz units) + RSSI in dBm.
-static void CC_TuneShow(int32_t off, uint16_t rssi)
-{
-    const char *sign = (off < 0) ? "-" : "+";
-    uint32_t a = (uint32_t)((off < 0) ? -off : off);
-    snprintf(ccTuneMsg, sizeof(ccTuneMsg), "TUNE %s%u.%01uk %ddBm",
-             sign, (unsigned)(a / 100u), (unsigned)((a / 10u) % 10u),
-             (int)((rssi >> 1) - 160));
-}
-
 // One RSSI sample at f. The receiver is already configured as a measuring
 // instrument by the caller (AGC, modulation and RF filter chosen for the pass).
 // KA52M noise-baseline trackers: feed every probe sample (airband samples all
@@ -890,175 +857,6 @@ static uint16_t CC_AirNormalizeRssi(uint16_t rssi)
 }
 #endif
 
-static uint16_t CC_ProbeAt(uint32_t f, bool air)
-{
-    BK4819_SetFrequency(f);
-    SYSTICK_DelayUs(air ? CC_CENTER_PROBE_US + 1000 : CC_CENTER_PROBE_US);
-    const uint16_t rssi = BK4819_GetRSSI();
-    if (air) CC_AirFloorFeed(rssi);
-    return rssi;
-}
-
-// Walk the RSSI peak around (f, rssi) and return the centring offset to apply
-// to f, updating *prssi with the strongest reading seen and *pbracketed with
-// whether the walk actually closed around a peak.
-//
-// This replaces what used to be three fixed uniform grids - 4 probes at
-// +/-2/4 kHz, then 81 probes at +/-200 kHz in 5 kHz steps, then 61 probes at
-// +/-6 kHz in 200 Hz steps. Those cost 146 probes (~445-900 ms of blocking time)
-// and their resolution was tied to the window they had to cover, so covering a
-// 50 kHz counter error at 250 Hz resolution meant walking the whole range at
-// that resolution.
-//
-// Here the step doubles until the RSSI stops rising, which brackets the carrier
-// between the last rising point and the first falling one, and the bracket is
-// then halved down to `fine`. The probe count is therefore set by the
-// resolution asked for, not by how far off the counter was: an already-centred
-// capture costs 2 + a few bisection rounds, a badly-off one costs a handful more
-// to bracket and the same bisection. Worst case ~20 probes, typical ~7 per pass.
-//
-// Returns the offset relative to f. The caller must still confirm the final
-// frequency and re-check the lock gate.
-static int32_t CC_WalkPeak(uint32_t f, uint16_t rssi, bool air,
-                           int32_t step, int32_t span, int32_t fine,
-                           uint16_t *prssi, bool *pbracketed)
-{
-    int32_t  lo  = 0;            // best (rising) offset so far
-    uint16_t rlo = rssi;         // reading at lo
-    int32_t  hi  = 0;            // first offset that did not rise (0 = none)
-    int8_t   dir = 0;            // +1 / -1: which side the carrier lies on
-    *pbracketed = false;
-
-    // Which side is the carrier on? Probe both at the first step. For the fine
-    // pass that step is deliberately small enough to stay inside the NARROW
-    // passband, so a carrier still within it is seen on both sides.
-    const uint16_t rp = CC_ProbeAt(f + step, air);
-    const uint16_t rn = CC_ProbeAt(f - step, air);
-    if (rp > rlo && rp >= rn) {
-        dir =  1; lo = step; rlo = rp;
-    } else if (rn > rlo && rn > rp) {
-        dir = -1; lo = -step; rlo = rn;
-    } else {
-        // Both sides read at or below the centre: the peak is already within
-        // `step` of f. Fit the parabola through the three points we have and
-        // take its vertex - inside the passband that is a good approximation and
-        // costs no extra probes. denom is negative at a peak.
-        const int32_t denom = 2 * ((int32_t)rn - 2 * (int32_t)rlo + (int32_t)rp);
-        const int32_t num   = step * ((int32_t)rn - (int32_t)rp);
-        if (denom < 0) {
-            int32_t v = num / denom;
-            if (v >  step) v =  step;
-            if (v < -step) v = -step;
-            lo = v;
-            *pbracketed = true;
-        }
-        CC_TuneShow(lo, rlo);
-        *prssi = rlo;
-        return lo;
-    }
-    CC_TuneShow(lo, rlo);
-
-    // Walk outward on the carrier's side until the RSSI stops rising. Doubling
-    // means the number of probes grows with the distance actually covered.
-    for (int32_t s = step * 2; s <= span; s *= 2) {
-        const int32_t off = dir * s;
-        const uint16_t r  = CC_ProbeAt(f + off, air);
-        if (r > rlo) {
-            lo  = off;
-            rlo = r;
-            CC_TuneShow(off, r);
-        } else {
-            hi = off;
-            break;
-        }
-    }
-
-    // Bisect the bracket [lo, hi] down to `fine`.
-    if (hi != 0) {
-        unsigned rounds = 0;
-        int32_t  w = hi - lo;
-        if (w < 0) w = -w;
-        while (w > fine && rounds < CC_CENTER_MAX_BISECT) { w >>= 1; rounds++; }
-        for (unsigned b = 0; b < rounds; b++) {
-            const int32_t mid = (lo + hi) / 2;
-            const uint16_t r  = CC_ProbeAt(f + mid, air);
-            if (r > rlo) {
-                lo  = mid;
-                rlo = r;
-                CC_TuneShow(mid, r);
-            } else {
-                hi = mid;
-            }
-        }
-        *pbracketed = true;
-    }
-
-    *prssi = rlo;
-    return lo;
-}
-
-// Centre the candidate on the RSSI peak: a coarse bracketing pass on the WIDE
-// RF filter, then a fine pass on the NARROW filter for the last couple of kHz.
-// Both filters are set explicitly rather than inherited, so the search does not
-// depend on whatever bandwidth the previous lock happened to leave behind.
-static uint32_t CC_CenterPeak(uint32_t f, uint16_t rssi, uint16_t *prssi, int32_t *poff)
-{
-    const bool air = CC_IsAirbandForFreq(f);
-
-    // --- coarse: WIDE RF filter (7.0 kHz) sees a carrier up to +/-256 kHz away.
-    BK4819_SetFilterBandwidth(BK4819_FILTER_BW_WIDE, true);
-    uint16_t r = 0;
-    bool     bracketed = false;
-    int32_t  off = CC_WalkPeak(f, rssi, air,
-                               CC_CENTER_STEP, CC_CENTER_SPAN, CC_CENTER_COARSE_FINE,
-                               &r, &bracketed);
-    uint32_t cf = f + off;
-
-    // --- fine: NARROW filter (4.0 kHz) resolves the last stretch. Only worth
-    // entering when the coarse pass actually closed on a peak; if it hit the
-    // span limit it never found the carrier and narrowing would just read
-    // noise.
-    if (bracketed) {
-        r = 0;
-        bool fine_bracketed = false;
-        // Re-measure the baseline on the narrow filter: seeding from the wide
-        // filter's reading made every narrow probe look worse and silently
-        // skipped the centring altogether.
-        BK4819_SetFilterBandwidth(air ? BK4819_FILTER_BW_AM : BK4819_FILTER_BW_NARROW, true);
-        const uint16_t base = CC_ProbeAt(cf, air);
-        const int32_t  foff = CC_WalkPeak(cf, base, air,
-                                          CC_CENTER_FINE_STEP, CC_CENTER_FINE_SPAN,
-                                          CC_CENTER_FINE,
-                                          &r, &fine_bracketed);
-        // Only move when the narrow pass found a genuinely stronger reading,
-        // otherwise keep the coarse result: below that the ppm residual and the
-        // RSSI quantisation noise are indistinguishable.
-        if (fine_bracketed && r >= base + 2) {
-            cf   = cf + foff;
-            rssi = r;
-        }
-    }
-
-    // Confirm on the centred frequency with a full settle. Two reads, keep the
-    // best, so a momentary fade during the walk cannot lose the peak to it.
-    BK4819_SetFrequency(cf);
-    SYSTICK_DelayUs(air ? CC_CENTER_CONFIRM_US + 2000 : CC_CENTER_CONFIRM_US);
-    uint16_t cr = BK4819_GetRSSI();
-    SYSTICK_DelayUs(2000);
-    { const uint16_t cr2 = BK4819_GetRSSI(); if (cr2 > cr) cr = cr2; }
-    if (cr < rssi) cr = rssi;     // never lose the sweep's peak to a fade
-
-    // The narrow bandwidth was only a measuring tool; put the audio passband
-    // back before returning so nothing downstream inherits it.
-    BK4819_SetFilterBandwidth(air ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_NARROW, true);
-    BK4819_SetFrequency(cf);
-    SYSTICK_DelayUs(4000);
-
-    *prssi = cr;
-    *poff  = (int32_t)(cf - f);
-    return cf;
-}
-
 // Quick tune-and-measure: retunes the RX chain to f exactly like the verify
 // head and returns the settled RSSI. Used by the strongest-first arbitration
 // so candidate strength can be compared before committing to a full sweep.
@@ -1092,10 +890,6 @@ static uint16_t CC_ProbeRssi(uint32_t f)
 
 static bool CC_Verify(uint32_t *pf, uint16_t preRssi)
 {
-    // Live fine-tune readout is only meaningful during a sweep; start clean so
-    // a stale "TUNE" line never lingers over a SEEN/lock display.
-    ccTuneMsg[0] = '\0';
-
     // Measure the carrier at the reported frequency. The hardware counter
     // shares the front end with the RX chain, so scanning must be disabled and
     // the normal RX link re-powered before REG_67 is meaningful. Use the NORMAL
@@ -1142,43 +936,28 @@ static bool CC_Verify(uint32_t *pf, uint16_t preRssi)
     }
 
     // Candidate gate (KA52M DynSQL model): every counter hit close to the
-    // tracked noise baseline plus the shared DynSQL offset is fine-tuned below
-    // (offset sweep) and then judged again after the sweep; anything weaker is
-    // reported as a merely "SEEN" frequency and scanning continues. A zero
-    // gate means the baseline is not measured yet - permissive.
+    // tracked noise baseline plus the shared DynSQL offset is judged here;
+    // anything weaker is reported as a merely "SEEN" frequency and scanning
+    // continues. A zero gate means the baseline is not measured yet -
+    // permissive.
     {
         const uint16_t gate = CC_GateRssi(air);
         if (gate != 0 && rssi + CC_VERIFY_MARGIN < gate) return false;
     }
 
-    // Centre the candidate on the RSSI peak. The counter's reported value can
-    // sit beside the true carrier by a few kHz (crystal ppm plus its own
-    // resolution) or, as the user reported, by tens of kHz ("sees 119.4500,
-    // signal really at 119.5000"); locking to it unchecked both misnames the
-    // channel and reads several dB low. CC_CenterPeak brackets the carrier with
-    // a doubling ladder and bisects the bracket down to 250 Hz, which costs
-    // ~7-20 probes instead of the 146 a fixed grid needs to cover the same
-    // range at the same resolution - and it lands on the peak rather than on a
-    // grid point, so it centres at least as well as a fine band scan.
-    int32_t  tuneOff = 0;
-
-    // Show the candidate and its level before starting, so the sweep is visibly
-    // doing something, then the centred result after it.
-    CC_TuneShow(0, rssi);
-    CC_Render();
-
-    *pf = CC_CenterPeak(*pf, rssi, &rssi, &tuneOff);
-
+    // KA52M scanner: no centring sweep. The hardware counter word sits on the
+    // carrier to within its native 10 Hz resolution - the stock scanner writes
+    // the word verbatim into REG_38/39 (FUN_08000940) and never walks or
+    // bisects. The candidate was already probed at the exact frequency by
+    // CC_ProbeRssi; keep that reading and let the lock gate decide.
     ccRssi = rssi;
-    CC_TuneShow(tuneOff, rssi);
     CC_Render();
 
-    // Lock gate: the candidate window only qualifies a hit for the fine-tune
-    // sweep; the lock itself still requires the carrier to be at or above the
-    // DynSQL gate (baseline + offset). Without this a noise floor a couple of
-    // counts below the gate passes the pre-gate, locks, and holds until the 8 s
-    // cap - the "stuck on a dead frequency" pause. Weaker than that: report as
-    // SEEN and keep scanning.
+    // Lock gate: the lock requires the carrier to be at or above the DynSQL
+    // gate (baseline + offset). Without this a noise floor a couple of counts
+    // below the gate passes the pre-gate, locks, and holds until the 8 s cap -
+    // the "stuck on a dead frequency" pause. Weaker than that: report as SEEN
+    // and keep scanning.
     {
         const uint16_t gate = CC_GateRssi(air);
         if (gate != 0 && rssi < gate) return false;
@@ -1197,7 +976,6 @@ static void CC_LockOn(uint32_t freq)
     ccFoundFreq = freq;
     ccKnownGood = freq;
     ccSeenFreq  = 0;
-    ccTuneMsg[0] = '\0';
     ccLocked    = true;
     ccLockMs    = 0;
     ccWeakSlices = 0;
@@ -1231,63 +1009,15 @@ static void CC_LockOn(uint32_t freq)
     gEeprom.MrChannel     = FREQ_CHANNEL;
     ccTuned = true;
 
+    // KA52M retune (FUN_08000940): the captured counter word goes straight
+    // into REG_38/39, REG_51 = 0x300 (CxCSS TX off, both auto-bandwidth modes
+    // off) and the RX chain is re-powered. Sonic's BK4819_SetScanFrequency()
+    // is exactly that sequence; CC_OpenAudio below layers the normal audio
+    // path on top.
+    BK4819_SetScanFrequency(freq);
+
     CC_OpenAudio(true);
-    ccFineTuneMs = 0;
     ccSilentMs   = 0;
-}
-
-// Fine-tune a held lock: sweep the verify probe offsets around the tuned
-// frequency and re-tune to a meaningfully stronger reading. Called only while
-// the carrier is fading (rssi < floor - 10 dBm) and at most once per second.
-// Returns true when the tune actually moved.
-//
-// Same search as CC_Verify, on a narrow window: a drifting or off-centre
-// capture is only ever a few kHz away, so there is no coarse pass here - just
-// the bracketing ladder on the NARROW filter, whose steeper peak is what makes
-// the move trustworthy.
-static bool CC_FineTuneHold(void)
-{
-    const bool air = CC_IsAirbandForFreq(ccFoundFreq);
-
-    // Sharpen the RSSI-vs-offset curve with a narrow filter for this pass and
-    // seed the sliding bar with a narrow-baseline reading (same reasoning as
-    // the fine pass in CC_Verify: wide-filter readings are not comparable).
-    BK4819_SetFilterBandwidth(air ? BK4819_FILTER_BW_AM : BK4819_FILTER_BW_NARROW, true);
-    const uint16_t baseRssi = CC_ProbeAt(ccFoundFreq, air);
-
-    uint16_t bestRssi = 0;
-    bool     bracketed = false;
-    const int32_t bestOff = CC_WalkPeak(ccFoundFreq, baseRssi, air,
-                                        CC_CENTER_FINE_STEP, CC_CENTER_FINE_SPAN,
-                                        CC_CENTER_FINE,
-                                        &bestRssi, &bracketed);
-    // Only slide when the search found a reading clearly better than the current
-    // tune (>= 1 dBm) - otherwise the ppm residual and the RSSI quantisation
-    // noise are indistinguishable and moving would only add drift.
-    if (!bracketed || bestOff == 0 || bestRssi < baseRssi + 2) {
-        // No probe clearly beat the current tune - restore and stay put. Drop
-        // the TUNE line rather than leaving a stale "TUNE +0.0k" over the hold.
-        ccTuneMsg[0] = '\0';
-        BK4819_SetFilterBandwidth(air ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_NARROW, true);
-        BK4819_SetFrequency(ccFoundFreq);
-        SYSTICK_DelayUs(4000);
-        return false;
-    }
-
-    BK4819_SetFrequency(ccFoundFreq + bestOff);
-    SYSTICK_DelayUs(air ? CC_CENTER_CONFIRM_US + 2000 : CC_CENTER_CONFIRM_US);
-    { uint16_t c = BK4819_GetRSSI(); SYSTICK_DelayUs(2000); const uint16_t c4 = BK4819_GetRSSI(); if (c4 > c) c = c4; if (c > bestRssi) bestRssi = c; }
-    ccFoundFreq += bestOff;
-    ccKnownGood = ccFoundFreq;
-    // Back to the normal audio-passband filter at the centred frequency.
-    BK4819_SetFilterBandwidth(air ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_NARROW, true);
-    BK4819_SetFrequency(ccFoundFreq);
-    SYSTICK_DelayUs(4000);
-    ccRssi = bestRssi;
-
-    // Keep the RAM VFO in sync so a later exit persists the corrected tune.
-    gEeprom.VfoInfo[gEeprom.TX_VFO].freq_config_RX.Frequency = ccFoundFreq;
-    return true;
 }
 
 // Ledger over verify-failed frequencies, so two spurs on two LNA paths can
@@ -1400,8 +1130,10 @@ static void CC_ProcessResult(void)
     uint32_t resultFreq = 0;
     if (!BK4819_GetFrequencyScanResult(&resultFreq)) return;
 
-    // Round to the nearest 1 kHz (100 * 10 Hz).
-    resultFreq = ((resultFreq + 50u) / 100u) * 100u;
+    // KA52M scanner: the counter word IS the carrier. The stock scanner
+    // retunes straight to the measured word at its native 10 Hz resolution
+    // (FUN_08000940 writes it verbatim into REG_38/39); it never rounds. The
+    // old 1 kHz snap could pull a capture up to 500 Hz off-centre.
 
     // The stale-latch block: while the counter keeps re-reporting the value
     // latched at (re)arm time, sit and wait for a genuinely fresh capture
@@ -1411,7 +1143,7 @@ static void CC_ProcessResult(void)
     // the capture), force one full re-arm after ~2 s so the baseline can be
     // re-snapshotted.
     if (ccStaleLatchValid) {
-        int32_t staleDelta = (int32_t)resultFreq - (int32_t)((ccStaleLatchFreq + 50u) / 100u * 100u);
+        int32_t staleDelta = (int32_t)resultFreq - (int32_t)ccStaleLatchFreq;
         if (staleDelta < 0) staleDelta = -staleDelta;
         if (staleDelta <= CC_CONSISTENT_TOL) {
             ccAgeMs = 0;
@@ -1682,7 +1414,6 @@ static void CC_ProcessResult(void)
 static void CC_Release(void)
 {
     CC_OpenAudio(false);
-    ccTuneMsg[0] = '\0';
     // The stale counter latch that used to re-lock the just-released frequency
     // is already handled by the ccArmSettleMs cold window after every re-arm, so
     // no per-frequency cooldown is kept here: back-and-forth traffic on the same
@@ -1801,11 +1532,8 @@ static void CC_Render(void)
         UI_PrintStringSmallNormal(line, 0, 0, 4);     // signal strength on row 4
     }
 
-    // Row 5 shows the live fine-tune readout while a sweep is running (or its
-    // last result), otherwise a transient SKIP/BLOCK/LOGGED hint.
-    if (ccTuneMsg[0] != '\0') {
-        UI_PrintStringSmallNormal(ccTuneMsg, 0, 0, 5);
-    } else if (ccHintMs > 0 && ccHintMsg) {
+    // Row 5 shows a transient SKIP/BLOCK/LOGGED hint.
+    if (ccHintMs > 0 && ccHintMsg) {
         UI_PrintStringSmallNormal((char *)ccHintMsg, 0, 0, 5);
     }
 
@@ -1932,7 +1660,7 @@ static void CC_HandleDiscovery(int8_t dir)
         ccDiscoveryView = (uint8_t)v;
     }
     // NOTE: deliberately do NOT write the browsed entry into ccFoundFreq. Every
-    // consumer of ccFoundFreq (hold/release logic, CC_FineTuneHold, AM servo,
+    // consumer of ccFoundFreq (hold/release logic, AM servo,
     // hit logging and the exit-time VFO save) means "the frequency we actually
     // locked", and copying a browse cursor in there made Close Call persist a
     // never-verified channel into the VFO when the user exited while browsing.
@@ -2144,12 +1872,10 @@ void APP_RunCloseCall(void)
     ccSeenFreq = 0;
     ccGoneMs = 0;
     ccAgeMs = CC_SHOWN_TIMEOUT_MS;   // start blank until the first real hit
-    ccTuneMsg[0] = '\0';
     ccThrHintMs = 0;
     ccHintMsg = 0;
     ccHintMs = 0;
     ccCooldownMs = 0;
-    ccFineTuneMs = 0;
     ccSilentMs = 0;
     ccLiveRssi = 0;
     ccAirFloor    = 0;
@@ -2234,7 +1960,6 @@ void APP_RunCloseCall(void)
         if (ccCooldownMs >= 20) ccCooldownMs -= 20; else ccCooldownMs = 0;
         if (ccArmSettleMs >= 20) ccArmSettleMs -= 20; else ccArmSettleMs = 0;
         if (ccSkipMs >= 20) ccSkipMs -= 20; else ccSkipMs = 0;
-        if (ccFineTuneMs >= 20) ccFineTuneMs -= 20; else ccFineTuneMs = 0;
         if (ccDefMs >= 20) ccDefMs -= 20; else ccDefMs = 0;
         // Deferred threshold flash write: only once the user has stopped pressing.
         if (ccThrSaveMs >= 20) {
@@ -2403,20 +2128,10 @@ void APP_RunCloseCall(void)
                 // has really gone (dwell), not on a momentary fade.
                 ccGoneMs += 20;
 
-                // Fine-tune: within CC_FINETUNE_MARGIN of the DynSQL gate, keep
-                // re-tuning to the strongest nearby carrier (drifting /
-                // off-center captures). A successful re-tune resets the dwell
-                // so the lock survives; otherwise the dwell release below
-                // proceeds normally.
-                if (relGate > CC_FINETUNE_MARGIN &&
-                    rssi < (uint16_t)(relGate - CC_FINETUNE_MARGIN) &&
-                    ccFineTuneMs == 0) {
-                    ccFineTuneMs = CC_FINETUNE_RETRY_MS;
-                    if (CC_FineTuneHold()) {
-                        ccWeakSlices = 0;
-                        ccGoneMs     = 0;
-                    }
-                }
+                // KA52M scanner: a locked carrier is never re-measured or
+                // re-tuned - the stock unit holds the exact measured word for
+                // the whole lock, and a fading carrier simply runs out the
+                // release dwell below.
 
                 if (ccGoneMs >= CC_RELEASE_DWELL_MS &&
                     ccWeakSlices >= CC_UNLOCK_FADE &&
