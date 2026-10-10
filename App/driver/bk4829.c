@@ -308,13 +308,14 @@ void BK4819_SetAGC(bool enable)
 
 void BK4819_InitAGC(ModulationMode_t modulation)
 {
-    // Evened FM gain ladder (was 17/23/17 dB: index 2 sat at -17 dB, so a
-    // mid-level carrier kept flapping between indexes). Now 17/20/20 dB:
-    // idx0 -57, idx1 -40, idx2 -20 (0x035D), idx3 0 dB max sensitivity.
+    // AGC gain tables ported from KA52M vendor firmware (RF-init FUN_08000738
+    // pools: REG_12=0x03DB, REG_13=0x03DF — matches BK4819 datasheet defaults
+    // 0x037B/0x03DE within a tweak; vendor runs ~10 dB more LNA gain at AGC
+    // index 2 than the previous evened ladder (0x035D/0x03FF).
     BK4819_WriteRegister(BK4819_REG_10, 0x0318);
     BK4819_WriteRegister(BK4819_REG_11, 0x033A);
-    BK4819_WriteRegister(BK4819_REG_12, 0x035D);
-    BK4819_WriteRegister(BK4819_REG_13, 0x03FF);
+    BK4819_WriteRegister(BK4819_REG_12, 0x03DB);
+    BK4819_WriteRegister(BK4819_REG_13, 0x03DF);
     if (modulation == MODULATION_AM)
     {
         BK4819_WriteRegister(BK4819_REG_14, 0x0000);
