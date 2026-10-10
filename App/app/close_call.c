@@ -401,6 +401,24 @@ static void CC_ApplyDim(void);
 
 static uint16_t ccDynSql    = 10;   // capture offset above the noise baseline
 static uint16_t ccDynSqlOff = 20;   // fallback delta used while 50 = OFF (DYN)
+static uint16_t ccDynSqlCh  = 10;   // channel scan remembers its own offset
+                                    // (a list with strong local noise needs a
+                                    // much higher D than a band sweep)
+
+// Shared step/wrap model: steps of 1 up to 20, then 5; 50 = OFF, wraps both
+// ways (vendor model).
+static uint16_t DynSqlStep(uint16_t value, int8_t dir)
+{
+    if (dir >= 0) {
+        const uint16_t step = (value >= 20) ? 5 : 1;
+        if (value >= 50) return 0;
+        return (uint16_t)((value + step > 50) ? 50 : value + step);
+    } else {
+        const uint16_t step = (value <= 20) ? 1 : 5;
+        if (value <= 0) return 50;
+        return (uint16_t)((value < step) ? 0 : value - step);
+    }
+}
 
 uint16_t SPECTRUM_GetDynSql(void)
 {
@@ -415,16 +433,22 @@ uint16_t SPECTRUM_DynSqlDelta(void)
 
 void SPECTRUM_AdjustDynSql(int8_t dir)
 {
-    // Steps: 1 up to 20, then 5; 50 = OFF, wraps both ways (vendor model).
-    if (dir >= 0) {
-        const uint16_t step = (ccDynSql >= 20) ? 5 : 1;
-        if (ccDynSql >= 50) ccDynSql = 0;
-        else ccDynSql = (uint16_t)((ccDynSql + step > 50) ? 50 : ccDynSql + step);
-    } else {
-        const uint16_t step = (ccDynSql <= 20) ? 1 : 5;
-        if (ccDynSql <= 0) ccDynSql = 50;
-        else ccDynSql = (uint16_t)((ccDynSql < step) ? 0 : ccDynSql - step);
-    }
+    ccDynSql = DynSqlStep(ccDynSql, dir);
+}
+
+uint16_t SPECTRUM_GetDynSqlCh(void)
+{
+    return ccDynSqlCh;
+}
+
+uint16_t SPECTRUM_DynSqlDeltaCh(void)
+{
+    return (ccDynSqlCh == 50) ? ccDynSqlOff : ccDynSqlCh;
+}
+
+void SPECTRUM_AdjustDynSqlCh(int8_t dir)
+{
+    ccDynSqlCh = DynSqlStep(ccDynSqlCh, dir);
 }
 
 void SPECTRUM_SaveParams(void)
@@ -436,7 +460,7 @@ void SPECTRUM_SaveParams(void)
     rec[3] = (uint8_t)((CC_PARAMS_MAGIC >> 24) & 0xFF);
     rec[4] = (uint8_t)ccDynSql;
     rec[5] = (uint8_t)ccDynSqlOff;
-    rec[6] = 0;
+    rec[6] = (uint8_t)ccDynSqlCh;
     rec[7] = 0;
     PY25Q16_WriteBuffer(CC_PARAMS_ADDR, rec, sizeof(rec), false);
 }
@@ -450,6 +474,7 @@ void SPECTRUM_LoadParams(void)
     if (magic == CC_PARAMS_MAGIC && rec[4] <= 50 && rec[5] <= 50) {
         ccDynSql    = rec[4];
         ccDynSqlOff = rec[5];
+        ccDynSqlCh  = (rec[6] <= 50) ? rec[6] : ccDynSql;
     }
 }
 

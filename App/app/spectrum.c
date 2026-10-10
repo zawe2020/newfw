@@ -886,12 +886,22 @@ static void LoadScanBands()
     scanBandIndex = 0;
 }
 
-// Resets scan position and stats without touching the radio — safe to call
-// on every sweep restart because scanReg30 and the RF filter path remain
-// valid as long as the scan range hasn't changed.
+// Resets scan position and stats; scanReg30 and the RF filter path remain
+// valid as long as the scan range hasn't changed, so this is safe to call
+// on every sweep restart. The only radio write is the modulation restore
+// below (a lock may have switched it for listening).
 static void InitScanPosition()
 {
     ResetScanStats();
+
+    // Every sweep (including the one after a release) runs in the modulation
+    // the scan was started with; TuneToPeak() switches to the locked
+    // channel's/airband's modulation for listening only.
+    if (settings.modulationType != scanBaseModulation)
+    {
+        settings.modulationType = scanBaseModulation;
+        RADIO_SetModulation(scanBaseModulation);
+    }
 
     if (scanSource == SCAN_SRC_CHANNELS)
     {
@@ -1027,7 +1037,9 @@ static void AutoTriggerLevel()
 
     settings.rssiTriggerLevel = (scanFloor == 0)
         ? RSSI_MAX_VALUE
-        : (uint16_t)(scanFloor + SPECTRUM_DynSqlDelta());
+        : (uint16_t)(scanFloor + ((scanSource == SCAN_SRC_CHANNELS)
+                                      ? SPECTRUM_DynSqlDeltaCh()
+                                      : SPECTRUM_DynSqlDelta()));
 
     if (settings.rssiTriggerLevel != oldTrigger)
         redrawStatus = true;
@@ -1198,12 +1210,17 @@ static void UpdateRssiTriggerLevel(bool inc)
 {
     // KA52M DynSQL adjust (shared with Close Call): steps of 1 up to 20,
     // 5 above; 50 = OFF (DYN) wraps both ways. Persisted on exit.
-    SPECTRUM_AdjustDynSql(inc ? 1 : -1);
+    if (scanSource == SCAN_SRC_CHANNELS)
+        SPECTRUM_AdjustDynSqlCh(inc ? 1 : -1);
+    else
+        SPECTRUM_AdjustDynSql(inc ? 1 : -1);
     // Apply immediately: the release threshold and the next open gate must
     // follow the new D without waiting for the next sweep end.
     settings.rssiTriggerLevel = (scanFloor == 0)
         ? RSSI_MAX_VALUE
-        : (uint16_t)(scanFloor + SPECTRUM_DynSqlDelta());
+        : (uint16_t)(scanFloor + ((scanSource == SCAN_SRC_CHANNELS)
+                                      ? SPECTRUM_DynSqlDeltaCh()
+                                      : SPECTRUM_DynSqlDelta()));
     redrawScreen = true;
     redrawStatus = true;
 }
@@ -1739,10 +1756,14 @@ static void BuildCurrentSpectrumTopY(uint8_t *topY)
 
 static void DrawStatus()
 {
-    // KA52M DynSQL: capture threshold = tracked noise baseline + D (shared
-    // with Close Call). 50 = OFF (DYN) uses the fallback delta; the arrow
-    // shows the current sweep direction.
-    uint16_t dynSql = SPECTRUM_GetDynSql();
+    // KA52M DynSQL: capture threshold = tracked noise baseline + D. Channel
+    // scan remembers its own capture offset (a list with strong local noise
+    // needs a much higher D than a band sweep); everything else shares the
+    // D value with Close Call. 50 = OFF (DYN) uses the fallback delta; the
+    // arrow shows the current sweep direction.
+    uint16_t dynSql = (scanSource == SCAN_SRC_CHANNELS)
+                          ? SPECTRUM_GetDynSqlCh()
+                          : SPECTRUM_GetDynSql();
     if (dynSql == 50)
         sprintf(String, "DYN %c", scanForward ? '>' : '<');
     else
@@ -1781,12 +1802,13 @@ static void DrawStatus()
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
 static void ShowChannelName(uint32_t f)
 {
-    // Context tag on the STATUS row (page 0), right of the D<dynsql> arrow
-    // and aligned with the frequency below (both at x=43): channel name
-    // (channel scan), band name (band scan) or frequency band (range scan).
-    // Cleared first so a shorter text doesn't leave stale pixels.
+    // Context tag on the STATUS row (page 0): channel name (channel scan),
+    // band name (band scan) or frequency band (range scan), centered like
+    // the frequency below. Cleared first so a shorter text leaves no stale
+    // pixels; the whole strip between the D<dynsql> arrow and the battery
+    // is cleared because the text start depends on its length.
     (void)f;
-    memset(&gStatusLine[43], 0, 116 - 43);
+    memset(&gStatusLine[24], 0, 116 - 24);
 
     static char contextName[12];
     contextName[0] = 0;
@@ -1797,7 +1819,7 @@ static void ShowChannelName(uint32_t f)
         if (contextName[0] == 0)
             sprintf(contextName, "CH%u", (unsigned)scanChannel);
     }
-    else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+    else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0 && scanBandIndex < scanBandCount)
     {
         snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
     }
@@ -1810,7 +1832,12 @@ static void ShowChannelName(uint32_t f)
     }
 
     if (contextName[0] != 0)
-        UI_PrintStringSmallBufferNormal(contextName, gStatusLine + 43);
+    {
+        // Same centering the small-font helper applies for Start < End.
+        uint8_t len = (uint8_t)strlen(contextName);
+        uint8_t x = (uint8_t)(((128 - (int)len * 7) + 1) / 2);
+        UI_PrintStringSmallBufferNormal(contextName, gStatusLine + x);
+    }
 
     ST7565_BlitStatusLine();
 }
@@ -1824,9 +1851,9 @@ static void DrawF(uint32_t f)
 {
     f = NormalizeScanFrequency(f);
     FormatFrequency(f, String);
-    // Align frequency with channel name in status bar (both at x=43).
-    // Left-aligned (End == Start = 43) so it does not collide with BW at x=108.
-    UI_PrintStringSmallNormal(String, 43, 43, 0);
+    // Centered horizontally (Start < End makes the helper center the text);
+    // the band/channel tag on the status row is centered the same way.
+    UI_PrintStringSmallNormal(String, 0, 127, 0);
 
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
     ShowChannelName(f);
@@ -2157,6 +2184,12 @@ static void RenderStatus()
 {
     UI_StatusClear();
     DrawStatus();
+#ifdef ENABLE_FEAT_F4HWN_SPECTRUM
+    // Same pass as the clear: the context tag must never be missing from a
+    // freshly drawn status row (it used to be wiped here and only restored
+    // on the next Render tick).
+    ShowChannelName(0);
+#endif
     ST7565_BlitStatusLine();
 }
 
