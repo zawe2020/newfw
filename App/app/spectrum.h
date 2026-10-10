@@ -225,6 +225,10 @@ sLevelAttributes GetSLevelAttributes(const int16_t rssi, const uint32_t frequenc
 void ClearSettings(void);
 void LoadSettings(void);
 void SCANLISTS_EnableRange(uint8_t n);   // enable + persist the first n lists
+uint16_t SPECTRUM_GetDynSql(void);       // shared KA52M DynSQL capture threshold
+uint16_t SPECTRUM_DynSqlDelta(void);     // effective delta (UOO_trigger fallback at 50 = OFF)
+void SPECTRUM_AdjustDynSql(int8_t dir);  // adjust with vendor steps/wrap (Close Call knob)
+void SPECTRUM_SaveParams(void);          // persist params after an external DynSQL change
 extern Mode Spectrum_state;
 
 #endif 

@@ -45,6 +45,7 @@
 #include "misc.h"
 #include "radio.h"
 #include "settings.h"
+#include "spectrum.h"
 #include "ui/helper.h"
 #include "ui/inputbox.h"
 #include "ui/main.h"
@@ -71,8 +72,9 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 }
 
 // Persisted Close Call settings ride in spare EEPROM bytes so the layout (and
-// everyone's existing settings) is untouched. field77 = threshold+120, field78
-// = preset. Defined after the state block below.
+// everyone's existing settings) is untouched. field78 = preset (the old
+// field77 threshold byte is retired: the capture threshold is now the shared
+// KA52M DynSQL value persisted with the spectrum parameters).
 
 // ============================================================
 // Configuration
@@ -81,7 +83,7 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 #define CC_MAX_LISTEN_MS        5000    // never stay locked longer than this
 #define CC_UNLOCK_FADE          5       // weak 20 ms slices before releasing
 #define CC_RELEASE_DWELL_MS     700     // carrier must be gone this long before release
-#define CC_RELEASE_MARGIN       6       // dBm below threshold counts as "gone"
+#define CC_RELEASE_MARGIN       6       // 0.5 dB units below the gate = "gone"
 #define CC_TONE_PEEK_MS         100     // detector settle before the first tone poll of a lock
 #define CC_THRESH_SAVE_DELAY_MS 1000    // idle time after a UP/DOWN press before
                                         // the threshold is written to flash (was
@@ -94,11 +96,7 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 #define CC_CONSISTENT_TOL       100     // 100 * 10 Hz = 1 kHz
 #define CC_FM_LO                8750000u// 87.5 MHz (10 Hz units)
 #define CC_FM_HI                10800000u//108.0 MHz (10 Hz units)
-#define CC_DBM_MIN              (-120)  // limits of the user signal window
-#define CC_DBM_MAX              (-20)
-#define CC_DBM_DEFAULT          (-88)   // factory threshold (no stored setting)
-#define CC_DBM_STEP             2       // dBm per UP/DOWN press
-#define CC_SQUELCH_HYST         3       // dBm of close/open hysteresis
+#define CC_SQUELCH_HYST         3       // 0.5 dB (REG_67) units of close/open hysteresis
 #define CC_KEY_REPEAT_DELAY     15      // 20 ms ticks before UP/DOWN auto-repeat (300 ms)
 #define CC_KEY_REPEAT_INTERVAL  6       // 20 ms ticks between repeats (120 ms)
 #define CC_VERIFY_COOLDOWN_MS   40      // pause after a failed verify before retrying
@@ -113,15 +111,13 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
                                         // does not immediately re-lock
 #define CC_SILENT_RELEASE_MS    2000    // inaudible hold: release and keep scanning
 
-// Airband Close Call: the AM path has no usable absolute dBm scale (the AM
-// servo regulates gain and the FM squelch values do not line up with it), so
-// airband hits are judged against the locally tracked AM noise floor.
-// Margins are REG_67 counts (0.5 dB each).
-#define CC_AIR_FLOOR_WINDOW     50      // probes per noise-floor commit
-#define CC_AIR_DETECT_MARGIN    14      // counts above floor to fine-tune a candidate
-#define CC_AIR_LOCK_MARGIN      18      // counts above floor required to lock
-#define CC_AIR_RELEASE_MARGIN   12      // counts above floor below which a held
-                                        // carrier counts as gone (hysteresis)
+// Capture threshold model (KA52M DynSQL, shared with the spectrum): every
+// context gates on its own tracked REG_67 noise baseline plus the shared
+// DynSQL offset (UP/DOWN, shown as D<n>; 50 = OFF falls back to UOO_trigger).
+// There is no absolute dBm gate: weak carriers (e.g. aircraft at -140 dBm)
+// open as long as they stand clear of the locally tracked floor, exactly like
+// the stock 5.9.w engine. CC_GateRssi() builds the gate from the baseline of
+// the current context; a zero gate (baseline not measured yet) is permissive.
 
 // Airband RSSI sweep fallback: the hardware counter is a strong-signal
 // detector, so when AIR stays quiet for a while the receiver is stepped
@@ -131,7 +127,6 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 #define CC_AIR_SWEEP_SETTLE_US  1200    // settle before each RSSI read
 #define CC_AIR_SWEEP_CHUNK      24u     // steps per loop pass (keys stay alive)
 #define CC_AIR_SWEEP_QUIET_MS   2000u   // counter silence before a sweep starts
-#define CC_AIR_SWEEP_MARGIN     14      // counts above floor to flag a candidate
 // ---- Peak-centring search (see CC_WalkPeak) -----------------------------
 // All values are 10 Hz units. The coarse pass runs on the WIDE RF filter
 // (7.0 kHz, REG_43) so a carrier tens of kHz off is still visible; it brackets
@@ -204,23 +199,6 @@ static const cc_repeater_shift_t ccRepeaterShifts[] = {
     { 43000000u, 45000000u,  500000u, 2 },  // 70 cm:  -5.0 MHz
 };
 #define CC_REPEATER_SHIFT_COUNT (sizeof(ccRepeaterShifts) / sizeof(ccRepeaterShifts[0]))
-
-// BK4819 RSSI register (REG_67) is 0.5 dB/LSB and dBm = rssi/2 - 160, so
-// rssi = (dBm + 160) * 2. REG_67 is 9-bit (0..511). The hardware squelch
-// thresholds are 8-bit, so they are additionally clamped to 255.
-static inline uint16_t CC_Dbm2Rssi(int8_t dbm)
-{
-    int16_t v = ((int16_t)dbm + 160) * 2;
-    if (v < 0) v = 0;
-    if (v > 511) v = 511;
-    return (uint16_t)v;
-}
-
-static inline uint8_t CC_Dbm2Rssi8(int8_t dbm)
-{
-    uint16_t v = CC_Dbm2Rssi(dbm);
-    return (v > 255) ? 255 : (uint8_t)v;
-}
 
 // Preset frequency ranges, in 10 Hz units. Sentinel frequencies select the
 // front-end LNA path (VHF < 28 MHz, UHF otherwise). Presets whose name is
@@ -307,8 +285,6 @@ static bool     ccFirstUHF    = false;  // when a preset spans both paths
 static uint32_t ccFoundFreq   = 0;      // currently held frequency
 static uint32_t ccKnownGood   = 0;      // last verified frequency
 static uint16_t ccRssi        = 0;
-static int8_t   ccThresholdDbm = CC_DBM_DEFAULT;  // ignore signals weaker than this
-static uint16_t ccSquelchRssi = 0;      // ccThresholdDbm as REG_67 units (8-bit, matches REG_4D)
 static bool     ccLocked      = false;
 static uint16_t ccLockMs      = 0;      // how long we have been holding
 static uint8_t  ccWeakSlices  = 0;
@@ -328,16 +304,16 @@ static uint32_t ccSeenFreq     = 0;     // last freq detected by the counter but
 static uint16_t ccGoneMs       = 0;     // sustained signal-absent time while locked
 static uint16_t ccAgeMs        = 0;     // time since the last counter hit / lock;
                                         // the shown frequency is blanked once stale
-static uint16_t ccThrHintMs    = 0;     // transient "SQL -xx dBm" overlay timer
+static uint16_t ccThrHintMs    = 0;     // transient "DSQL: n" overlay timer
 static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKIP/BLOCK)
 static uint16_t ccHintMs       = 0;     // transient message timer
 static char     ccTuneMsg[20]  = "";    // live fine-tune readout ("TUNE +2.0k -76dBm")
 static uint16_t ccSilentMs     = 0;     // sustained inaudible time while locked
 static uint16_t ccLiveRssi     = 0;     // raw REG_67 sample for the live dBm row
 static uint16_t ccAirFloor    = 0;      // airband AM noise floor (REG_67 at max gain);
-                                        // 0 = not measured yet (absolute gate used)
-static uint16_t ccAirWinMin   = 0xFFFF; // window minimum of airband probe samples
-static uint8_t  ccAirWinCount = 0;      // probes left before the floor commits
+                                        // 0 = not measured yet (gate permissive)
+static uint16_t ccFmFloor     = 0;      // FM/other noise floor (REG_67 at normal AGC);
+                                        // 0 = not measured yet (gate permissive)
 static uint16_t ccCooldownMs   = 0;     // pause after a failed verify (anti-retry-storm)
 static uint16_t ccArmSettleMs  = 0;     // block counter reads until the gate has re-integrated
 static uint32_t ccSkipFreq     = 0;     // last SKIPped frequency
@@ -437,28 +413,27 @@ static void CC_Render(void);
 static void CC_SquelchFromConfig(void);
 static void CC_ApplyDim(void);
 
+// KA52M DynSQL gate for the current context: the tracked noise baseline plus
+// the shared DynSQL offset. Returns 0 while the baseline is not measured yet;
+// callers treat 0 as permissive (no gate).
+static uint16_t CC_GateRssi(bool air)
+{
+    const uint16_t floor = air ? ccAirFloor : ccFmFloor;
+    return floor ? (uint16_t)(floor + SPECTRUM_DynSqlDelta()) : 0;
+}
+
 static void CC_LoadPersisted(void)
 {
     if (gEeprom.field8_0xb < CC_PRESET_COUNT) {
         ccPreset = gEeprom.field8_0xb;
     }
-    // Stored value = threshold + 120. 0 is the old -120 default and is
-    // indistinguishable from "never set"; 42 is the old factory default
-    // (-78). Treat both as unset and fall back to the factory default,
-    // which is now -88 dBm.
-    if (gEeprom.field7_0xa == 0 || gEeprom.field7_0xa == 42) {
-        ccThresholdDbm = CC_DBM_DEFAULT;
-    } else {
-        int16_t dbm = (int16_t)gEeprom.field7_0xa - 120;
-        if (dbm < CC_DBM_MIN) dbm = CC_DBM_MIN;
-        if (dbm > CC_DBM_MAX) dbm = CC_DBM_MAX;
-        ccThresholdDbm = (int8_t)dbm;
-    }
+    // The capture threshold is the shared KA52M DynSQL value (spectrum params,
+    // UP/DOWN adjusts it from here too), so nothing threshold-related is
+    // stored in the Close Call EEPROM fields any more.
 }
 
 static void CC_SavePersisted(void)
 {
-    gEeprom.field7_0xa = (uint8_t)(ccThresholdDbm + 120);
     gEeprom.field8_0xb = ccPreset;
 }
 
@@ -678,25 +653,17 @@ static void CC_SelectPath(bool uhf)
 // ============================================================
 // Audio / squelch
 // ============================================================
-// Program the BK4819 hardware squelch (REG_4D/4E/4F/78) from the user's single
-// signal threshold. The chip gates the AF demodulator: it stays muted until
-// RSSI rises above the threshold, so anything weaker is ignored and empty
-// channels/noise stay silent. A small hysteresis keeps it from chattering.
-// Noise/glitch thresholds are left permissive so RSSI is the deciding gate.
+// Program the BK4819 hardware squelch (REG_4D/4E/4F/78) from the KA52M
+// DynSQL gate for the current context. The chip gates the AF demodulator: it
+// stays muted until RSSI rises above the gate, so anything weaker is ignored
+// and empty channels/noise stay silent. A small hysteresis keeps it from
+// chattering. Noise/glitch thresholds are left permissive so RSSI decides.
 static void CC_SquelchFromConfig(void)
 {
-    uint8_t open  = CC_Dbm2Rssi8(ccThresholdDbm);
-    int16_t closeDbm = (int16_t)ccThresholdDbm - CC_SQUELCH_HYST;
-    if (closeDbm < CC_DBM_MIN) closeDbm = CC_DBM_MIN;
-    uint8_t close = CC_Dbm2Rssi8((int8_t)closeDbm);
-    if (close > open) close = open;
-
-    // The software gate and the hardware squelch must agree on where the floor
-    // is, so derive both from the same 8-bit value: REG_4D/4E saturate at 255
-    // (-32.5 dBm), and a 9-bit ccSquelchRssi kept climbing to 280 at -20 dBm,
-    // leaving the two up to 12.5 dBm apart with no way to tell which one the
-    // user was actually seeing.
-    ccSquelchRssi = CC_Dbm2Rssi8(ccThresholdDbm);
+    const uint16_t gate = CC_GateRssi(CC_IsAirband());
+    const uint8_t open  = (gate > 255u) ? 255u : (uint8_t)gate;
+    const uint8_t close = (open > (uint8_t)(2 * CC_SQUELCH_HYST))
+                              ? (uint8_t)(open - (2 * CC_SQUELCH_HYST)) : 0;
 
     BK4819_SetupSquelch(
         open,                       // SquelchOpenRSSIThresh
@@ -890,18 +857,23 @@ static void CC_TuneShow(int32_t off, uint16_t rssi)
 
 // One RSSI sample at f. The receiver is already configured as a measuring
 // instrument by the caller (AGC, modulation and RF filter chosen for the pass).
-// Airband noise-floor tracker: feed every airband probe sample (all taken at
-// fixed max gain in the scan path, so they share one scale).
+// KA52M noise-baseline trackers: feed every probe sample (airband samples all
+// share the fixed max-gain scale; FM/other samples share the normal AGC
+// scale). Adopt the first reading, then a slow IIR both ways. Floors freeze
+// while a carrier is locked (feeders only run in the scan path), so release
+// stays anchored to the scan-time noise.
 static void CC_AirFloorFeed(uint16_t rssi)
 {
     if (rssi == 0) return;
-    if (rssi < ccAirWinMin) ccAirWinMin = rssi;
-    if (ccAirWinCount == 0) {
-        ccAirWinCount = CC_AIR_FLOOR_WINDOW;
-    } else if (--ccAirWinCount == 0) {
-        if (ccAirWinMin != 0xFFFF) ccAirFloor = ccAirWinMin;
-        ccAirWinMin = 0xFFFF;
-    }
+    if (ccAirFloor == 0) ccAirFloor = rssi;
+    else ccAirFloor = (uint16_t)((ccAirFloor * 7u + rssi) / 8u);
+}
+
+static void CC_FmFloorFeed(uint16_t rssi)
+{
+    if (rssi == 0) return;
+    if (ccFmFloor == 0) ccFmFloor = rssi;
+    else ccFmFloor = (uint16_t)((ccFmFloor * 7u + rssi) / 8u);
 }
 
 #ifdef ENABLE_AM_FIX
@@ -1114,7 +1086,7 @@ static uint16_t CC_ProbeRssi(uint32_t f)
     uint16_t rssi = BK4819_GetRSSI();
     SYSTICK_DelayUs(2000);
     { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > rssi) rssi = r2; }
-    if (air) CC_AirFloorFeed(rssi);
+    if (air) CC_AirFloorFeed(rssi); else CC_FmFloorFeed(rssi);
     return rssi;
 }
 
@@ -1169,16 +1141,14 @@ static bool CC_Verify(uint32_t *pf, uint16_t preRssi)
         { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > rssi) rssi = r2; }
     }
 
-    // Candidate gate (user request): every counter hit within -10 dBm of the
-    // threshold is fine-tuned below (offset sweep) and then judged again after
-    // the sweep; anything weaker is reported as a merely "SEEN" frequency and
-    // scanning continues. Airband uses its tracked AM noise floor (there is no
-    // usable absolute dBm scale on the AM path); until that floor is learned
-    // the absolute gate still applies.
-    if (air && ccAirFloor > 0) {
-        if (rssi < (uint16_t)(ccAirFloor + CC_AIR_DETECT_MARGIN)) return false;
-    } else if (rssi + CC_VERIFY_MARGIN < ccSquelchRssi) {
-        return false;
+    // Candidate gate (KA52M DynSQL model): every counter hit close to the
+    // tracked noise baseline plus the shared DynSQL offset is fine-tuned below
+    // (offset sweep) and then judged again after the sweep; anything weaker is
+    // reported as a merely "SEEN" frequency and scanning continues. A zero
+    // gate means the baseline is not measured yet - permissive.
+    {
+        const uint16_t gate = CC_GateRssi(air);
+        if (gate != 0 && rssi + CC_VERIFY_MARGIN < gate) return false;
     }
 
     // Centre the candidate on the RSSI peak. The counter's reported value can
@@ -1203,17 +1173,15 @@ static bool CC_Verify(uint32_t *pf, uint16_t preRssi)
     CC_TuneShow(tuneOff, rssi);
     CC_Render();
 
-    // Lock gate: the -10 dBm candidate window only qualifies a hit for the
-    // fine-tune sweep; the lock itself still requires the carrier to be at or
-    // above the user's threshold. Without this a noise floor a couple of dBm
-    // below the threshold passes the pre-gate, locks, and holds until the 8 s
+    // Lock gate: the candidate window only qualifies a hit for the fine-tune
+    // sweep; the lock itself still requires the carrier to be at or above the
+    // DynSQL gate (baseline + offset). Without this a noise floor a couple of
+    // counts below the gate passes the pre-gate, locks, and holds until the 8 s
     // cap - the "stuck on a dead frequency" pause. Weaker than that: report as
-    // SEEN and keep scanning. Airband: same relative gate as above, against the
-    // tracked AM noise floor.
-    if (air && ccAirFloor > 0) {
-        if (rssi < (uint16_t)(ccAirFloor + CC_AIR_LOCK_MARGIN)) return false;
-    } else if (rssi < ccSquelchRssi) {
-        return false;
+    // SEEN and keep scanning.
+    {
+        const uint16_t gate = CC_GateRssi(air);
+        if (gate != 0 && rssi < gate) return false;
     }
 
     // The user wants to open on any counter hit above the floor, accepting false
@@ -1406,7 +1374,7 @@ static bool CC_AirSweepTick(void)
         SYSTICK_DelayUs(CC_AIR_SWEEP_SETTLE_US);
         const uint16_t r = BK4819_GetRSSI();
         CC_AirFloorFeed(r);
-        if (ccAirFloor > 0 && r >= (uint16_t)(ccAirFloor + CC_AIR_SWEEP_MARGIN) &&
+        if (ccAirFloor > 0 && r >= (uint16_t)(ccAirFloor + SPECTRUM_DynSqlDelta()) &&
             r > ccAirSweepBestRssi) {
             ccAirSweepBestRssi = r;
             ccAirSweepBestF    = ccAirSweepNext;
@@ -1611,8 +1579,9 @@ static void CC_ProcessResult(void)
     // A capture on an exact 13 MHz multiple is only the counter's own artefact
     // if nothing is actually there. Judge it on the probe, not on its digits, so
     // a real channel on such a boundary still opens (see the note above).
-    if ((resultFreq % 1300000u) == 0 &&
-        probeRssi + CC_VERIFY_MARGIN < ccSquelchRssi) {
+    const uint16_t artGate = CC_GateRssi(CC_IsAirbandForFreq(resultFreq));
+    if ((resultFreq % 1300000u) == 0 && artGate != 0 &&
+        probeRssi + CC_VERIFY_MARGIN < artGate) {
         ccLastHitCount = 0;
         ccLastHitFreq = 0;
         if (CC_PresetSpansBoth(ccPreset))
@@ -1732,19 +1701,18 @@ static void CC_SaveConfig(void)
 {
     CC_SavePersisted();
     SETTINGS_SaveSettings();
+    SPECTRUM_SaveParams();
 }
 
-// Live threshold adjustment from the UP/DOWN keys (no menu). Raising it makes
-// the radio ignore weaker signals; lowering it lets weaker signals through.
-// The new value takes effect immediately, but is only written to flash once the
-// user stops pressing (see ccThrSaveMs) so a held key cannot wear the EEPROM.
+// Live DynSQL adjustment from the UP/DOWN keys (no menu). This is the same
+// shared KA52M DynSQL capture threshold the spectrum uses (steps 1 up to 20,
+// then 5; 50 = OFF wraps). Raising it makes the radio ignore weaker signals;
+// lowering it lets weaker signals through. The new value takes effect
+// immediately, but is only written to flash once the user stops pressing (see
+// ccThrSaveMs) so a held key cannot wear the EEPROM.
 static void CC_AdjustThreshold(int8_t dir)
 {
-    if (dir > 0) {
-        if (ccThresholdDbm < CC_DBM_MAX) ccThresholdDbm += CC_DBM_STEP;
-    } else {
-        if (ccThresholdDbm > CC_DBM_MIN) ccThresholdDbm -= CC_DBM_STEP;
-    }
+    SPECTRUM_AdjustDynSql(dir);
 
     CC_SquelchFromConfig();
     if (ccLocked) CC_OpenAudio(true);
@@ -1841,12 +1809,15 @@ static void CC_Render(void)
         UI_PrintStringSmallNormal((char *)ccHintMsg, 0, 0, 5);
     }
 
-    // Row 6 (bottom) always shows the current squelch floor so the user can see
-    // the dBm threshold that is set. It brightens (brackets) briefly while adjusted.
+    // Row 6 (bottom) always shows the current DynSQL capture threshold, like
+    // the vendor status row: D<n>, or DYN while 50 = OFF. It shows the DSQL
+    // popup form briefly while adjusted.
     if (ccThrHintMs > 0) {
-        snprintf(line, sizeof(line), "SQL %ddBm<", (int)ccThresholdDbm);
+        if (SPECTRUM_GetDynSql() == 50) snprintf(line, sizeof(line), "DSQL: OFF<");
+        else snprintf(line, sizeof(line), "DSQL: %d<", (int)SPECTRUM_GetDynSql());
     } else {
-        snprintf(line, sizeof(line), "SQL %ddBm", (int)ccThresholdDbm);
+        if (SPECTRUM_GetDynSql() == 50) snprintf(line, sizeof(line), "DYN");
+        else snprintf(line, sizeof(line), "D%d", (int)SPECTRUM_GetDynSql());
     }
     UI_PrintStringSmallNormal(line, 0, 0, 6);
 
@@ -2182,8 +2153,7 @@ void APP_RunCloseCall(void)
     ccSilentMs = 0;
     ccLiveRssi = 0;
     ccAirFloor    = 0;
-    ccAirWinMin   = 0xFFFF;
-    ccAirWinCount = 0;
+    ccFmFloor     = 0;
     ccAirSweeping      = false;
     ccAirSweepNext     = 0;
     ccAirSweepBestF    = 0;
@@ -2223,12 +2193,9 @@ void APP_RunCloseCall(void)
     CC_ApplyDim();
     BACKLIGHT_Update();
 
-    // Load the user's squelch threshold (persisted). Anything outside the valid
-    // window is treated as "no valid setting" and reset to the safe default so
-    // the UP key can never get stuck against a ceiling.
-    if (ccThresholdDbm < CC_DBM_MIN || ccThresholdDbm > CC_DBM_MAX) {
-        ccThresholdDbm = CC_DBM_DEFAULT;
-    }
+    // The capture threshold is the shared KA52M DynSQL value (D10 default,
+    // UP/DOWN adjusts it here as well, persisted with the spectrum params);
+    // nothing threshold-related is loaded from the Close Call fields.
     CC_SquelchFromConfig();
 
     CC_OpenAudio(false);
@@ -2390,19 +2357,13 @@ void APP_RunCloseCall(void)
                 CC_TonePoll();
             }
 
-            // "Gone" = the carrier has dropped CC_RELEASE_MARGIN dB below the
-            // user's threshold.
-            uint16_t goneFloor = (ccSquelchRssi > (uint16_t)(CC_RELEASE_MARGIN * 2))
-                                     ? (uint16_t)(ccSquelchRssi - (CC_RELEASE_MARGIN * 2))
-                                     : 0;
-            bool gone;
-            if (CC_IsAirbandForFreq(ccFoundFreq) && ccAirFloor > 0) {
-                // Airband: relative to the tracked AM noise floor (the absolute
-                // FM squelch values do not apply to the regulated AM path).
-                gone = (rssi < (uint16_t)(ccAirFloor + CC_AIR_RELEASE_MARGIN));
-            } else {
-                gone = (rssi < goneFloor);
-            }
+            // "Gone" = the carrier has dropped CC_RELEASE_MARGIN below the
+            // DynSQL gate (baseline + offset for the current context).
+            const uint16_t relGate = CC_GateRssi(CC_IsAirbandForFreq(ccFoundFreq));
+            const uint16_t goneFloor = (relGate > (uint16_t)(CC_RELEASE_MARGIN * 2))
+                                           ? (uint16_t)(relGate - (CC_RELEASE_MARGIN * 2))
+                                           : 0;
+            const bool gone = (relGate != 0) && (rssi < goneFloor);
 
             // "Silent" = carrier gone OR (airband: the AM noise gate has muted
             // the audio). An inaudible hold is worthless: after
@@ -2442,11 +2403,13 @@ void APP_RunCloseCall(void)
                 // has really gone (dwell), not on a momentary fade.
                 ccGoneMs += 20;
 
-                // Fine-tune: within -10 dBm of the floor, keep re-tuning to the
-                // strongest nearby carrier (drifting / off-center captures). A
-                // successful re-tune resets the dwell so the lock survives;
-                // otherwise the dwell release below proceeds normally.
-                if (rssi < (uint16_t)(ccSquelchRssi - CC_FINETUNE_MARGIN) &&
+                // Fine-tune: within CC_FINETUNE_MARGIN of the DynSQL gate, keep
+                // re-tuning to the strongest nearby carrier (drifting /
+                // off-center captures). A successful re-tune resets the dwell
+                // so the lock survives; otherwise the dwell release below
+                // proceeds normally.
+                if (relGate > CC_FINETUNE_MARGIN &&
+                    rssi < (uint16_t)(relGate - CC_FINETUNE_MARGIN) &&
                     ccFineTuneMs == 0) {
                     ccFineTuneMs = CC_FINETUNE_RETRY_MS;
                     if (CC_FineTuneHold()) {

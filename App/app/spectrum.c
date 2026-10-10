@@ -2174,6 +2174,41 @@ static void SetTrigger50(){
     ShowOSDPopup(triggerText);
     Skip();
 }
+
+// Shared KA52M DynSQL accessor functions. Close Call uses the same capture
+// threshold value (UP/DOWN adjusts it there as well), so both views stay
+// locked to one persisted DynSQL setting.
+uint16_t SPECTRUM_GetDynSql(void) {
+    return settings.rssiTriggerLevelUp;
+}
+
+uint16_t SPECTRUM_DynSqlDelta(void) {
+    // 50 = OFF: fall back to the editable "DynSQL Off" delta (UOO_trigger).
+    return (settings.rssiTriggerLevelUp == 50) ? UOO_trigger
+                                               : settings.rssiTriggerLevelUp;
+}
+
+void SPECTRUM_AdjustDynSql(int8_t dir) {
+    // Steps: 1 up to 20, then 5; 50 = OFF, wraps both ways (vendor model).
+    if (dir >= 0) {
+        const uint16_t step = (settings.rssiTriggerLevelUp >= 20) ? 5 : 1;
+        if (settings.rssiTriggerLevelUp >= 50) settings.rssiTriggerLevelUp = 0;
+        else settings.rssiTriggerLevelUp =
+                 (uint16_t)((settings.rssiTriggerLevelUp + step > 50) ? 50
+                                                                     : settings.rssiTriggerLevelUp + step);
+    } else {
+        const uint16_t step = (settings.rssiTriggerLevelUp <= 20) ? 1 : 5;
+        if (settings.rssiTriggerLevelUp <= 0) settings.rssiTriggerLevelUp = 50;
+        else settings.rssiTriggerLevelUp =
+                 (uint16_t)((settings.rssiTriggerLevelUp < step) ? 0
+                                                                 : settings.rssiTriggerLevelUp - step);
+    }
+}
+
+void SPECTRUM_SaveParams(void) {
+    SaveSettings();
+}
+
 static const uint8_t durations[] = {0, 20, 40, 60};
 
 static void SwitchToPreset(uint8_t newPreset) {
@@ -2578,22 +2613,14 @@ static void HandleKeySpectrum(uint8_t key) {
         case KEY_STAR: {
             if (historyListActive) {break;}
             // KA52M DynSQL: 1-unit steps up to 20, then 5; 50 = off, wraps.
-            const uint16_t step = (settings.rssiTriggerLevelUp >= 20) ? 5 : 1;
-            if (settings.rssiTriggerLevelUp >= 50) settings.rssiTriggerLevelUp = 0;
-            else settings.rssiTriggerLevelUp =
-                     (uint16_t)((settings.rssiTriggerLevelUp + step > 50) ? 50
-                                                                         : settings.rssiTriggerLevelUp + step);
+            SPECTRUM_AdjustDynSql(+1);
             SPECTRUM_PAUSED = true;
             SetTrigger50();
             break;
         }
         case KEY_F: {
             // KA52M DynSQL: mirror of STAR (50 -> 45 -> ... -> 0 -> 50).
-            const uint16_t step = (settings.rssiTriggerLevelUp <= 20) ? 1 : 5;
-            if (settings.rssiTriggerLevelUp <= 0) settings.rssiTriggerLevelUp = 50;
-            else settings.rssiTriggerLevelUp =
-                     (uint16_t)((settings.rssiTriggerLevelUp < step) ? 0
-                                                                     : settings.rssiTriggerLevelUp - step);
+            SPECTRUM_AdjustDynSql(-1);
             SPECTRUM_PAUSED = true;
             SetTrigger50();
             break;
