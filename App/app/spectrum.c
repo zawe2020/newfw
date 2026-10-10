@@ -275,7 +275,7 @@ static uint32_t cdcssFreq;
 static uint16_t ctcssFreq;
 //static uint8_t refresh = 0; // ALWAYS REQUEST SUBTONE
 #define F_MAX frequencyBandTable[ARRAY_SIZE(frequencyBandTable) - 1].upper
-#define Bottom_print 50
+#define Bottom_print 49
 //#define UHF_NOISE_FLOOR 0
 static uint16_t scanChannelsCount;
 static uint8_t monitorChannelsCount;
@@ -1857,64 +1857,34 @@ static void RemoveTrailZeros(char *s) {
 
 static void DrawStatus() {
 
-    int len=0;
-    int pos=0;
-    switch(PttEmission) {
-        case 1:
-            len = sprintf(&String[pos], "NINJA ");
-            break;
-        case 2:
-            // LASTRX label removed: it collided with the battery percentage.
-            len = sprintf(&String[pos], "");
-            break;
-        case 0:
-            len = sprintf(&String[pos], "CHANNEL ");
-            break;
-        case 3:
-        case 4:
-        case 5:
-        case 6:
-        case 7:
-        case 8:
-            len = sprintf(&String[pos], "ROGER ");
-            break;
-    }
-    pos += len;
-    switch(SpectrumMonitor) {
-        case 0:
-          len = sprintf(&String[pos],"");
-          pos += len;
-          if (settings.rssiTriggerLevelUp == 50) len = sprintf(&String[pos],"DYN ");
-          else len = sprintf(&String[pos],"D%d ", settings.rssiTriggerLevelUp);
-          pos += len;
-        break;
-
-        case 1:
-          len = sprintf(&String[pos],"FL ");
-          pos += len;
-        break;
-
-        case 2:
-          len = sprintf(&String[pos],"M ");
-          pos += len;
-        break;
-    } 
-  
-  
-    len = sprintf(&String[pos],"%s BW%s ", gModulationStr[settings.modulationType],bwNames[settings.listenBw]);
-    pos += len;
-    if(isListening) {
-        int16_t afcVal = BK4819_GetAFCValue();
-        if (afcVal) {
-        len = sprintf(&String[pos],"A%+d ", afcVal);
-        pos += len;
-        } 
+    // KA52M status row: frequency, R<n> (dwell ms), D<n>/DYN (DynSQL),
+    // then the band/channel/code context. Battery stays right-aligned.
+    uint32_t f;
+    if (last_ptt_state) {
+        f = gTxVfo->freq_config_TX.Frequency;
+    } else if (isListening) {
+        f = peak.f;
+    } else if (SpectrumMonitor) {
+        f = lastReceivingFreq;
     } else {
-      len = sprintf(&String[pos], "ST%s ", scanStepNames[settings.scanStepIndex]);pos += len;
+        f = scanInfo.f;
     }
-    
+    int pos = sprintf(String, "%u.%05u", f / 100000, f % 100000);
+    pos += sprintf(&String[pos], " R%u", (unsigned)(DelayRssi / 1000));
+    if (settings.rssiTriggerLevelUp == 50) pos += sprintf(&String[pos], " DYN");
+    else pos += sprintf(&String[pos], " D%d", settings.rssiTriggerLevelUp);
 
-    GUI_DisplaySmallest(String, 0, 1, true,true);
+    const char *ctx = NULL;
+    if (Spectrum_state == SCAN_BAND_MODE && bl < bandCount) {
+        ctx = (isListening && isKnownChannel) ? channelName : BParams[bl].BandName;
+    } else if (Spectrum_state == CHANNEL_MODE && channelName[0] != '\0') {
+        ctx = channelName;
+    } else if (StringCode[0] != '\0') {
+        ctx = StringCode;
+    }
+    if (ctx) snprintf(&String[pos], sizeof(String) - (size_t)pos, " %s", ctx);
+
+    GUI_DisplaySmallest(String, 2, 1, true,true);
     BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[gBatteryCheckCounter++ % 4],&gBatteryCurrent);
 
     uint16_t voltage = (gBatteryVoltages[0] + gBatteryVoltages[1] + gBatteryVoltages[2] +
@@ -1959,7 +1929,7 @@ static void DrawNums() {
             Text[0] = '\0';
         }
             sprintf(Text, "SL:%u/%u", selectedCount, validScanListCount);
-            GUI_DisplaySmallest(Text, 2, Bottom_print, false, true);
+            GUI_DisplaySmallest(Text, 4, Bottom_print, false, true);
             Text[0] = '\0';
             sprintf(Text, "CH:%u", scanChannelsCount);
             GUI_DisplaySmallest(Text, 128, Bottom_print, false, true);
@@ -1969,7 +1939,7 @@ static void DrawNums() {
 
     if(Spectrum_state!=CHANNEL_MODE) {
         sprintf(Text, "%u.%05u", SpectrumRangeStart / 100000, SpectrumRangeStart % 100000);
-        GUI_DisplaySmallest(Text, 2, Bottom_print, false, true);
+        GUI_DisplaySmallest(Text, 4, Bottom_print, false, true);
         sprintf(Text, "%u.%05u", SpectrumRangeStop / 100000, SpectrumRangeStop % 100000);
         GUI_DisplaySmallest(Text, 128, Bottom_print, false, true);
         }
@@ -1986,20 +1956,9 @@ static void BlitStatusLine(void) {
 }
 
 static void DrawF(uint32_t f) {
-    static uint32_t fprev;
-    if ((f == 0) || f < FMIN || f > FMAX) f=fprev;
-    else fprev = f;
-    char freqStr[18];
-    
-    if (!last_ptt_state) {
-        snprintf(freqStr, sizeof(freqStr), "%u.%05u", f / 100000, f % 100000);
-    } else {
-        snprintf(freqStr, sizeof(freqStr), "%u.%05u", gTxVfo->freq_config_TX.Frequency / 100000, gTxVfo->freq_config_TX.Frequency % 100000);
-    }
-    char line1[19] = "";
-    char line2[19] = "";
-    sprintf(line1, "%s", freqStr);
-    char prefix[9] = "";
+    (void)f; // the frequency lives on the KA52M-style status row now
+    ArrowLine = 2;
+    DrawNums();
 #ifdef ENABLE_BENCH
     char bench[10];
     if (ScanSpeedIdx == SCAN_SPEED_COUNT - 1)
@@ -2007,42 +1966,7 @@ static void DrawF(uint32_t f) {
     else    snprintf(bench, sizeof(bench), "%u", benchRatePerSec);
     GUI_DisplaySmallest(bench, 40, Bottom_print, false, true);
 #endif
-    if (Spectrum_state == SCAN_BAND_MODE) {
-        snprintf(prefix, sizeof(prefix), "B%u", bl + 1);
-        GUI_DisplaySmallest(prefix, 128, 10, false, true);
-        if (isListening && isKnownChannel) {
-            snprintf(line2, sizeof(line2), " %s", channelName);
-        } else {
-            snprintf(line2, sizeof(line2), "%s", BParams[bl].BandName);
-        }
-    } else if (Spectrum_state == CHANNEL_MODE) {
-
-        if (channelName[0] != '\0') {
-            snprintf(line2, sizeof(line2), "%s", channelName);
-        }
-    } else {
-        line2[0] = '\0';
-    }
-
-    ArrowLine = 2;
-    DrawNums();
-
-    if(f < 100000000) {
-        UI_PrintStringSmallBold(line1 + 7, 86, 0, 1);
-        line1[7] = 0;
-        UI_DisplayFrequency(line1, 2, 0, 1);
-    } else {
-        UI_PrintStringSmallBold(line1 + 8, 99, 0, 1);
-        line1[8] = 0;
-        UI_DisplayFrequency(line1, 2, 0, 1);
-    }
-     
-    GUI_DisplaySmallest(StringCode, 128, 2, false, true);
-    {           //SPECTRUM
-        ArrowLine = 3;
-        UI_PrintStringSmallbackground(line2, 0, 127, 2, 0);
-        line2[0] = '\0';
-    }
+    ArrowLine = 3;
 }
 
 // Civil air band (incl. VOR/nav) is always AM; scanning/measuring in that
@@ -3199,12 +3123,10 @@ static void RenderStill() {
 
 static void RenderSpectrumGraph(void) {
     // Continuous trace of the collected sweep history (rssiHistory[128]).
-    // Drawn on every SPECTRUM frame so F+7/F+8 show a smooth live graph
-    // instead of just the 2 s progress bar. Pixel band y25..47 sits between
-    // the DrawF header (rows 0-2) and the bottom status (y50); the initial
-    // progress bar (y40-46) simply overlays it while filling.
+    // KA52M geometry: full-height bars between the small status row (top
+    // LCD line) and the bottom frequency pair (y49).
     const uint8_t Y_BASE = 47;
-    const uint8_t H = 24;   // bars y24..47: stay below the band/name line
+    const uint8_t H = 44;   // bars rows 3..47, full KA52M height
     UpdateDBMaxAuto();      // original SONIC dynamic dB window (slew-limited)
     // Threshold line (dashed): same scale, moves 1:1 with the setting.
     {
@@ -3216,17 +3138,17 @@ static void RenderSpectrumGraph(void) {
             const uint16_t thr = (uint16_t)(scanFloor + dynSql);
             const uint8_t hl = Rssi2PX(thr, 0, H);
             const uint8_t ly = (uint8_t)(Y_BASE - hl);
-            for (uint8_t x = 0; x < 128; x += 2)
+            for (uint8_t x = 5; x <= 122; x += 2)
                 PutPixel(x, ly, true);
         }
     }
-    for (uint8_t x = 0; x < 128; x++) {
+    for (uint8_t x = 5; x <= 122; x++) {
         if (!rssiHistory[x]) continue;
         const uint8_t h = Rssi2PX(rssiHistory[x], 0, H);
         for (uint8_t y = 0; y < h; y++)
             PutPixel(x, (uint8_t)(Y_BASE - y), true);
     }
-    for (uint8_t x = 0; x < 128; x++)
+    for (uint8_t x = 5; x <= 122; x++)
         PutPixel(x, (uint8_t)(Y_BASE + 1), true); // baseline
 }
 
@@ -4421,21 +4343,21 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
     uint16_t realIndex = index;
     switch (realIndex) {
         case PARAM_SPECTRUM_DELAY:
-            snprintf(row->left, sizeof(row->left), "Spectrum Delay:");
+            snprintf(row->left, sizeof(row->left), "SPEC DELAY:");
             if (SpectrumDelay < 65000)
                 snprintf(row->right, sizeof(row->right), "%us", SpectrumDelay / 1000);
             else
                 strncpy(row->right, "OFF", sizeof(row->right) - 1);
             break;
         case PARAM_MAX_LISTEN_TIME:
-            snprintf(row->left,  sizeof(row->left),  "MaxListenTime:");
+            snprintf(row->left,  sizeof(row->left),  "MAX TIME:");
             snprintf(row->right, sizeof(row->right), "%s", labels[IndexMaxLT]);
             break;
         case PARAM_RANGE_START: {
             char tmp[12];
             snprintf(tmp, sizeof(tmp), "%u.%05u",
                      RangeStart / 100000, RangeStart % 100000);
-            snprintf(row->left,  sizeof(row->left),  "Fstart:");
+            snprintf(row->left,  sizeof(row->left),  "FSTART:");
             snprintf(row->right, sizeof(row->right), "%s", tmp);
             break;
         }
@@ -4444,7 +4366,7 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
             snprintf(tmp, sizeof(tmp), "%u.%05u",
                      RangeStop / 100000, RangeStop % 100000);
            // RemoveTrailZeros(tmp);
-            snprintf(row->left,  sizeof(row->left),  "Fstop:");
+            snprintf(row->left,  sizeof(row->left),  "FSTOP:");
             snprintf(row->right, sizeof(row->right), "%s", tmp);
             break;
         }
@@ -4456,15 +4378,15 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
             break;
         }
         case PARAM_LISTEN_BW:
-            snprintf(row->left,  sizeof(row->left),  "Listen BW:");
+            snprintf(row->left,  sizeof(row->left),  "LISTEN BW:");
             snprintf(row->right, sizeof(row->right), "%s", bwNames[settings.listenBw]);
             break;
         case PARAM_MODULATION:
-            snprintf(row->left,  sizeof(row->left),  "Modulation:");
+            snprintf(row->left,  sizeof(row->left),  "MOD:");
             snprintf(row->right, sizeof(row->right), "%s", gModulationStr[settings.modulationType]);
             break;
         case PARAM_POWER_SAVE:
-            snprintf(row->left,  sizeof(row->left),  "Power Save:");
+            snprintf(row->left,  sizeof(row->left),  "PWR SAVE:");
             snprintf(row->right, sizeof(row->right), "%s", labelsPS[IndexPS]);
             break;
         case PARAM_NOISE_LEVEL_OFF:
@@ -4484,11 +4406,11 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
                      DelayRssi / 1000, (DelayRssi % 1000) / 100);
             break;
         case PARAM_GLITCH:
-            snprintf(row->left,  sizeof(row->left),  "Glitch:");
+            snprintf(row->left,  sizeof(row->left),  "GLITCH:");
             snprintf(row->right, sizeof(row->right), "%d", GlitchThr);
             break;
         case PARAM_NOISE_HYST:
-            snprintf(row->left,  sizeof(row->left),  "Noise Hyst:");
+            snprintf(row->left,  sizeof(row->left),  "NOISE HYST:");
             snprintf(row->right, sizeof(row->right), "%d", NoiseHyst);
             break;
         case PARAM_OSD_POPUP:
@@ -4557,7 +4479,7 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
             }
             break;
         case PARAM_MONITOR_SCAN:
-            snprintf(row->left, sizeof(row->left), "Monitor SL");
+            snprintf(row->left, sizeof(row->left), "MON SL");
             if (gMonitorScan) snprintf(row->right, sizeof(row->right), "ON");
             else snprintf(row->right, sizeof(row->right), "OFF");
             break;
@@ -4572,7 +4494,7 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
             strncpy(row->right, FmSoftGate ? "ON" : "OFF", sizeof(row->right) - 1);
             break;
         case PARAM_RESET_DEFAULT:
-            snprintf(row->left, sizeof(row->left), "Reset Default");
+            snprintf(row->left, sizeof(row->left), "RESET DEFAULT");
             strncpy(row->right, ">", sizeof(row->right) - 1);
             break;
         default:
@@ -4601,7 +4523,7 @@ static void RenderScanListSelect() {
 }
 
 static void RenderParametersSelect() {
-    RenderUnifiedList("PARAMETERS:", false, GetMaxVisualRows(), parametersSelectedIndex,
+    RenderUnifiedList("PARAMETER:", false, GetMaxVisualRows(), parametersSelectedIndex,
                       parametersScrollOffset, true, GetParametersRow);
 }
 
