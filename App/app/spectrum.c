@@ -1646,12 +1646,13 @@ static void Measure() {
     }
     // Explicit -dBm floor: rssiTriggerLevelUp stores dBm + 120, so the
     // matching REG_67 level is (stored + 40) * 2 counts (0.5 dB each).
-    // Series entry additionally requires the flank (rssi > previous + 6):
-    // without it a floor set below the noise fires on every step.
+    // Pure KA52M debouncer: 3 consecutive over-floor reads, no rising-edge
+    // requirement. An edge gate fails in crowded bands (overlapping signals
+    // keep the previous step high, so nothing ever opens); anti-noise is
+    // covered by the series itself + cross-visit persistence + glitch/noise.
     // Steady carriers confirm through the series; noise spikes die in it.
     const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-    if (!gIsPeak && rssi >= thrRssi && rssi > 0 &&
-        rssi > previousRssi + 6) {
+    if (!gIsPeak && rssi >= thrRssi && rssi > 0) {
         SYSTEM_DelayMs(10);
         const uint16_t rssi2 = GetRssi();
         if (rssi2 >= thrRssi) {
