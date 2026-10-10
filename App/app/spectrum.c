@@ -72,10 +72,8 @@ static KeyboardState kbd = {KEY_INVALID, KEY_INVALID, 0};
 static bool menuKeyPendingShort = false;
 static bool menuKeyLongHandled = false;
 
-#ifdef ENABLE_SCAN_RANGES
-static uint16_t blacklistFreqs[15];
-static uint8_t blacklistFreqsIdx;
-#endif
+static uint32_t blacklistFreqs[16];      // SIDE1-blocked frequencies (10 Hz units)
+static uint8_t  blacklistFreqsCount = 0;
 
 const char *const bwOptions[] = {"25", "12.5", "6.25"};
 const uint8_t modulationTypeTuneSteps[] = {100, 50, 10};
@@ -169,6 +167,7 @@ static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 // entries stored in the last SPECTRUM_MAX_BANDS channel slots.
 static uint16_t scanFloor = 0;
 static ModulationMode_t scanBaseModulation = MODULATION_FM; // VFO demod at entry
+static bool graphWarmup = false; // hide the graph until the first sweep settles
 
 // Per-position noise bins for the channel sweep (position = i & 127): each
 // channel is gated against its OWN noise instead of the average of the whole
@@ -834,6 +833,11 @@ static uint16_t StepScanChannel(int8_t dir)
 // Count and locate the valid channels of the active scan list.
 static void LoadScanChannels()
 {
+    // Defensive: a settings area that never stored this field can hold 0,
+    // which matches no channel in RADIO_CheckValidChannel — use ALL instead.
+    if (gEeprom.SCAN_LIST_DEFAULT < 1 || gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST + 1)
+        gEeprom.SCAN_LIST_DEFAULT = MR_CHANNELS_LIST + 1;
+
     const uint8_t list = gEeprom.SCAN_LIST_DEFAULT;
 
     scanChannelCount = 0;
@@ -994,10 +998,6 @@ static void ResetBlacklist()
         if (rssiHistory[i] == RSSI_MAX_VALUE)
             rssiHistory[i] = 0;
     }
-#ifdef ENABLE_SCAN_RANGES
-    memset(blacklistFreqs, 0, sizeof(blacklistFreqs));
-    blacklistFreqsIdx = 0;
-#endif
 }
 
 static void RelaunchScan()
@@ -1179,6 +1179,7 @@ static void RearmRuntimeState()
     memset(peakHoldAge, 0,              sizeof(peakHoldAge));
     rssiSmoothed = 0;
     manualDbMaxTimer = 0;
+    graphWarmup = true;   // the first sweep runs unsettled: draw after it completes
     
     RelaunchScan();
 
@@ -1204,6 +1205,7 @@ static void ResetSpectrumToDefaults()
     autoNoiseFloor = RSSI_MAX_VALUE;
     scanFloor = 0;
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+    blacklistFreqsCount = 0;
 
     // Keep frequency/range unchanged; recompute move step from fresh scan params.
     settings.frequencyChangeStep = GetBW() >> 1;
@@ -1509,28 +1511,35 @@ static void UpdateFreqInput(KEY_Code_t key)
     redrawScreen = true;
 }
 
+// True when the sweep must skip this frequency (SIDE1 blocklist).
+static bool IsBlacklistedFreq(uint32_t freq)
+{
+    for (uint8_t i = 0; i < blacklistFreqsCount; i++)
+        if (blacklistFreqs[i] == freq)
+            return true;
+    return false;
+}
+
+// SIDE1: block the frequency on screen — the locked carrier while listening,
+// otherwise the step the sweep is currently on. Blocked frequencies are
+// skipped (kept blank) for the rest of this spectrum session; MENU
+// long-press (reset defaults) or a new spectrum entry clears the list.
 static void Blacklist()
 {
-#ifdef ENABLE_SCAN_RANGES
-    blacklistFreqs[blacklistFreqsIdx++ % ARRAY_SIZE(blacklistFreqs)] = peak.i;
-#endif
+    const uint32_t freq = (isListening || currentState == STILL) ? peak.f : scanInfo.f;
 
-    SetRssiHistory(peak.i, RSSI_MAX_VALUE);
+    if (freq != 0 && !IsBlacklistedFreq(freq) &&
+        blacklistFreqsCount < ARRAY_SIZE(blacklistFreqs))
+        blacklistFreqs[blacklistFreqsCount++] = freq;
+
+    SetRssiHistory(scanInfo.i, RSSI_MAX_VALUE);
     ResetPeak();
     ToggleRX(false);
     ResetScanStats();
+    newScanStart = true;
+    redrawScreen = true;
+    redrawStatus = true;
 }
-
-#ifdef ENABLE_SCAN_RANGES
-static bool IsBlacklisted(uint16_t idx)
-{
-    if (blacklistFreqsIdx)
-        for (uint8_t i = 0; i < ARRAY_SIZE(blacklistFreqs); i++)
-            if (blacklistFreqs[i] == idx)
-                return true;
-    return false;
-}
-#endif
 
 // Draw things
 
@@ -1924,36 +1933,15 @@ static void DrawNums()
         sprintf(String, "%u/%u", (unsigned)(scanInfo.i + 1), (unsigned)scanChannelCount);
         GUI_DisplaySmallest(String, 48, 49, false, true);
     }
-    else if (IsCenterMode())
-    {
-        sprintf(String, "%u.%05u \x7F%u.%02uk", currentFreq / 100000,
-                currentFreq % 100000, settings.frequencyChangeStep / 100,
-                settings.frequencyChangeStep % 100);
-        GUI_DisplaySmallest(String, 36, 49, false, true);
-    }
     else
     {
+        // Range/band sweep: the scanned span, start on the left and stop
+        // right-aligned. The old "center ±step" line was confusing.
         FormatFrequency(GetFStart(), String);
         GUI_DisplaySmallest(String, 0, 49, false, true);
 
-#ifdef ENABLE_SCAN_RANGES
-        if (gScanRangeStart)
-        {
-            // Scan-range mode: UP/DOWN are blocked, frequencyChangeStep is unused.
-            // Show the visible bandwidth instead, which is meaningful here.
-            uint32_t bw = gScanRangeStop - gScanRangeStart;
-            sprintf(String, "%u.%02uk", bw / 100, bw % 100);
-        }
-        else
-#endif
-        {
-            sprintf(String, "\x7F%u.%02uk", settings.frequencyChangeStep / 100,
-                    settings.frequencyChangeStep % 100);
-        }
-        GUI_DisplaySmallest(String, 48, 49, false, true);
-
         FormatFrequency(GetFEnd(), String);
-        GUI_DisplaySmallest(String, 93, 49, false, true);
+        GUI_DisplaySmallest(String, 128, 49, false, true);
     }
 }
 
@@ -2056,6 +2044,10 @@ static void OnKeyDown(uint8_t key) {
             int8_t bandDir = GetDirection(key) ? 1 : -1;
             scanBandIndex = (uint8_t)((scanBandIndex + scanBandCount + bandDir) % scanBandCount);
             RelaunchScan();
+            // Hold-to-repeat must keep working: without this the sweep
+            // restart would swallow the key until the next sweep end and
+            // one band would cost roughly a full sweep.
+            preventKeypress = false;
             redrawScreen = true;
             redrawStatus = true;
             break;
@@ -2083,6 +2075,7 @@ static void OnKeyDown(uint8_t key) {
             {
                 SETTINGS_SaveSettings();
                 RelaunchScan();
+                preventKeypress = false;   // same as band switch: keep hold-repeat
             }
             redrawScreen = true;
             redrawStatus = true;
@@ -2234,19 +2227,26 @@ static void RenderStatus()
 
 static void RenderSpectrum()
 {
-    uint16_t steps = scanInfo.measurementsCount ? scanInfo.measurementsCount
-                                                : GetStepsCount();
-    uint8_t arrowX = (steps > 1) ? (uint8_t)(128u * peak.i / (steps - 1)) : 0;
-    uint8_t topY[128];
+    // The graph stays hidden until the first sweep has completed: the very
+    // first measurements run while the RX chain is still settling and used
+    // to paint the whole screen at the top for a few seconds.
+    if (!graphWarmup)
+    {
+        uint16_t steps = scanInfo.measurementsCount ? scanInfo.measurementsCount
+                                                    : GetStepsCount();
+        uint8_t arrowX = (steps > 1) ? (uint8_t)(128u * peak.i / (steps - 1)) : 0;
+        uint8_t topY[128];
 
-    BuildCurrentSpectrumTopY(topY);
-    DrawArrow(arrowX);
-    DrawSpectrumCurve(topY);
+        BuildCurrentSpectrumTopY(topY);
+        DrawArrow(arrowX);
+        DrawSpectrumCurve(topY);
+        DrawRssiTriggerLevel(topY);
+    }
+
     // Live frequency (the old code showed the stale peak from the previous
     // sweep, so during scanning the display never followed the sweep).
     DrawF(scanInfo.f);
     DrawNums();
-    DrawRssiTriggerLevel(topY);
 }
 
 static void RenderStill()
@@ -2436,11 +2436,15 @@ static void Scan()
 {
     uint8_t slot = GetHistorySlot(scanInfo.i);
 
-    if (rssiHistory[slot] != RSSI_MAX_VALUE
-#ifdef ENABLE_SCAN_RANGES
-        && !IsBlacklisted(scanInfo.i)
-#endif
-    )
+    // Blocked frequencies never get measured: their history slot stays
+    // RSSI_MAX_VALUE so the renderer keeps the column blank.
+    if (IsBlacklistedFreq(scanInfo.f))
+    {
+        rssiHistory[slot] = RSSI_MAX_VALUE;
+        return;
+    }
+
+    if (rssiHistory[slot] != RSSI_MAX_VALUE)
     {
         SetFScan(scanInfo.f);
         Measure();
@@ -2529,6 +2533,9 @@ static void FinalizeCompletedSweep()
     // Next full sweep starts from the opposite side to avoid directional bias.
     scanStartFromLeft = !scanStartFromLeft;
     newScanStart = true;
+
+    // The first completed sweep has established the display scale.
+    graphWarmup = false;
 }
 
 static void UpdateScan()
@@ -2840,6 +2847,7 @@ void APP_RunSpectrum()
     manualSetFlag = false;
     scanFloor = 0;
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+    blacklistFreqsCount = 0;
     // No stale gate from the EEPROM: the first sweep must learn the noise
     // floor before anything can open (prevents an instant noise-open).
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
