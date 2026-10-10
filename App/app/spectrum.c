@@ -3560,12 +3560,12 @@ static void Tick() {
 }
 
 void APP_RunSatcomSpectrum(void) {
-    // Dedicated UHF SATCOM scanner (240.000-270.000 MHz). The downlinks are
-    // weak narrowband FM, so use the narrow FM filter and a slow sweep (long
-    // RSSI settle) for maximum sensitivity; the -dBm floor is adjustable on
-    // screen with the * / F keys. Everything set here is restored after the
-    // scan exits so it cannot leak into the airband/other scans (a lingering
-    // narrow filter degrades airband AM badly).
+    // Dedicated UHF SATCOM scanner (240.000-270.000 MHz). KA52M recipe
+    // (V5.5 changelog: BW32 + AFC for +-10kHz Doppler correction): run the
+    // WIDE FM filter with AFC engaged so the drifting downlink stays inside
+    // the passband; the -dBm floor is adjustable on screen with the * / F
+    // keys. Everything set here is restored after the scan exits so it
+    // cannot leak into the airband/other scans.
     const uint32_t savedStart    = SpectrumRangeStart;
     const uint32_t savedStop     = SpectrumRangeStop;
     const uint32_t savedRStart   = RangeStart;
@@ -3578,13 +3578,16 @@ void APP_RunSatcomSpectrum(void) {
     SpectrumRangeStop  = 27000000u;   // 270 MHz
     RangeStart         = 24000000u;   // InitScan copies these into the scan
     RangeStop          = 27000000u;   // range, so they must match the band
-    settings.bw        = BK4819_FILTER_BW_NARROW;
-    settings.listenBw  = BK4819_FILTER_BW_NARROW;
+    settings.bw        = BK4819_FILTER_BW_WIDE;
+    settings.listenBw  = BK4819_FILTER_BW_WIDE;
+    gSetting_satcom_afc = 1;          // force AFC on via RADIO_SetModulation
     FastSpeed          = false;
     DelayRssi          = CH_SCAN_SLOW_DELAY_US;
     Spectrum_state     = SCAN_RANGE_MODE;
     gEeprom.CURRENT_STATE = 2;
     APP_RunSpectrum();                // blocks until the user exits the scan
+    gSetting_satcom_afc = 0;
+    RADIO_SetModulation(MODULATION_FM); // restore AFC-disabled FM state
     SpectrumRangeStart = savedStart;
     SpectrumRangeStop  = savedStop;
     RangeStart         = savedRStart;

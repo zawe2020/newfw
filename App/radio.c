@@ -802,7 +802,7 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     
     BK4819_SetRegValue(afDacGainRegSpec, 0xF);
     BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_AM ? 0 : 0x2AAB);
-    BK4819_SetRegValue(afcDisableRegSpec, modulation != MODULATION_USB);
+    BK4819_SetRegValue(afcDisableRegSpec, modulation != MODULATION_USB && !gSetting_satcom_afc); // KA52M satcom recipe (V5.5 changelog: BW32 + AFC for +-10kHz Doppler) forces AFC on inside satcom scan
 
 #ifdef ENABLE_AM_FIX
     AM_fix_enable(modulation == MODULATION_AM);
