@@ -530,6 +530,11 @@ void RADIO_SetupRegisters(bool switchToForeground)
 
     GPIO_DisableAudioPath();
 
+    // Vendor quiet-setup (FUN_0800fe1c, 15 callers on tune/spectrum paths)
+    // writes REG_21=0x06D8 in every RX bring-up. Undocumented in the BK4819
+    // register list, but proven on the same silicon — keep it identical.
+    BK4819_WriteRegister(BK4819_REG_21, 0x06D8);
+
     gEnableSpeaker = false;
 
     BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, false);
@@ -796,8 +801,8 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     }
     
     BK4819_SetRegValue(afDacGainRegSpec, 0xF);
-    BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_USB ? 0 : 0x2AAB);
-    BK4819_SetRegValue(afcDisableRegSpec, modulation != MODULATION_FM);
+    BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_AM ? 0 : 0x2AAB);
+    BK4819_SetRegValue(afcDisableRegSpec, modulation != MODULATION_USB);
 
 #ifdef ENABLE_AM_FIX
     AM_fix_enable(modulation == MODULATION_AM);

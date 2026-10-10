@@ -339,6 +339,12 @@ void BK4819_InitAGC(ModulationMode_t modulation)
     }
     BK4819_WriteRegister(BK4819_REG_7B, 0x8420);
     BK4819_WriteRegister(BK4819_REG_7C, 0x8000); // per-index RSSI correction was never set
+    // Vendor live-RX RX-DC-filter (FUN_08003b24 state-1 path 7E=0x7003 and
+    // indirect fix path 7E=0x8003): REG_7E<2:0>=011 in every observed live
+    // RX path. Init default 110 stays until first tune/mode change, same as
+    // vendor (its init table also writes 0x303E).
+    BK4819_WriteRegister(BK4819_REG_7E,
+        (BK4819_ReadRegister(BK4819_REG_7E) & ~(0b111u)) | 0b011u);
 }
 
 int8_t BK4819_GetRxGain_dB(void)
