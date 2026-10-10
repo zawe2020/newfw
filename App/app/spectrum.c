@@ -95,7 +95,25 @@ static uint8_t  Noislvl_OFF = NoisLvl;
 static uint8_t  Noislvl_ON = 48 - 13;
 // KA52M clone state: cross-visit candidate persistence (nested 2x confirm),
 // GLITCH threshold (0 = gate disabled) and NOISE HYST (tab defaults 15/13).
-static uint32_t scanVisitCandidate = 0;
+// KA52M FUN_080135f2 per-step floor, mirrored per sweep bin (scanInfo.i & 127):
+// raw REG_0x67 units, 0 = unvisited. Update rule is the vendor's verbatim
+// (adopt-on-0, instant drop when the visit reads below, else (f*7+c)/8
+// slow rise). Deliberately NEVER bulk-reset: the instant-drop makes stale
+// entries self-heal within a sweep or two, and a reset-on-wrap would replay
+// the V0.0.11 deafness (every sweep becomes a "first sweep" that only adopts).
+// The relative assist (visit > bin floor + margin) only ever ADDS candidates
+// alongside the absolute dBm trigger, so V0.0.10 behavior cannot regress.
+// Margin 10 raw (= 5 dB) is the vendor's own stability window (135f2 gate:
+// re-read must satisfy re-read >= current - 10).
+#define SCAN_REL_MARGIN_RAW 10
+#define SCAN_FLOOR_BINS 128
+static uint16_t scanFloorBin[SCAN_FLOOR_BINS];
+// Per-frequency confirm slots: the single scanVisitCandidate thrashed in
+// crowded bands (every step a different candidate, never a repeat). A
+// candidate frequency must repeat in this table to open.
+#define SCAN_PERSIST_SLOTS 8
+static uint32_t scanPersistF[SCAN_PERSIST_SLOTS];
+static uint8_t scanPersistN[SCAN_PERSIST_SLOTS];
 static uint8_t  GlitchThr = 15;
 static uint8_t  NoiseHyst = 13;
 static uint16_t osdPopupSetting = 500;      
@@ -1578,7 +1596,9 @@ static void ResetModifiers() {
 static void RelaunchScan() {
     InitScan();
     //ToggleRX(false);
-    scanVisitCandidate = 0; // user-initiated restart: drop the pending candidate
+    memset(scanPersistF, 0, sizeof(scanPersistF)); // user-initiated restart:
+    memset(scanPersistN, 0, sizeof(scanPersistN)); // drop pending confirms
+    // (bin floors are NOT reset: instant-drop self-heals them in a sweep)
     scanInfo.rssiMin = RSSI_MAX_VALUE;
     gIsPeak = false;
     ScanAgcHold(); // sweep restarts: pin gain for comparable steps
@@ -1626,49 +1646,81 @@ static void UpdateScanInfo() {
 static void Measure() {
     static int16_t previousRssi = 0;
     static bool isFirst = true;
-    // Nested confirm (KA52M FUN_080135f2 outer + FUN_08006404 inner):
-    // one Measure call = one sweep visit of this frequency. Three
-    // consecutive over-floor reads (10 ms apart) yield a candidate; the
-    // candidate must repeat on the next loop visit (scanVisitCandidate)
-    // before the scan opens on it. The gate is the absolute dBm trigger
-    // (user line); the persistence slot is cleared on any
-    // confirmed-different outcome (open, below-gate visit of the SAME
-    // frequency) and in RelaunchScan; below-gate visits of other
-    // frequencies must NOT clear it (they are the normal case between the
-    // two visits of the candidate).
+    // Nested confirm (KA52M FUN_080135f2 outer + FUN_08006404 inner),
+    // V0.0.13: per-bin floor + per-frequency persistence.
+    // One Measure call = one sweep visit of this frequency. A visit reads
+    // r0; it is over-gate when EITHER the absolute dBm trigger (user line,
+    // V0.0.10 behavior, unchanged) OR the relative assist (r0 > this bin's
+    // tracked floor + SCAN_REL_MARGIN_RAW) fires. Two same-visit re-reads
+    // (10 ms apart, each over either gate) yield a candidate; the candidate
+    // frequency must repeat in scanPersistF before the scan opens on it
+    // (crowded-band thrash fix). The bin floor is fed from r0 AFTER gate
+    // evaluation, vendor rule verbatim.
     uint16_t rssi = scanInfo.rssi = GetRssi();
     UpdateScanInfo();
     if (scanInfo.f % 1300000 == 0 || IsBlacklisted(scanInfo.f)) rssi = scanInfo.rssi = 0;
+    const uint16_t bin = (uint16_t)(scanInfo.i & (SCAN_FLOOR_BINS - 1));
+    const uint16_t floor = scanFloorBin[bin];
     if (isFirst) {
         previousRssi = rssi;
         gIsPeak      = false;
         isFirst      = false;
-        scanVisitCandidate = 0;
+        memset(scanPersistF, 0, sizeof(scanPersistF));
+        memset(scanPersistN, 0, sizeof(scanPersistN));
     }
     const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-    if (!gIsPeak && rssi >= thrRssi && rssi > 0) {
+    const bool absOver = (!gIsPeak && rssi >= thrRssi && rssi > 0);
+    const bool relOver = (!gIsPeak && rssi > 0 && floor != 0 && rssi > floor + SCAN_REL_MARGIN_RAW);
+    if (absOver || relOver) {
         SYSTEM_DelayMs(10);
         const uint16_t rssi2 = GetRssi();
-        if (rssi2 >= thrRssi) {
+        const bool over2 = (rssi2 >= thrRssi) ||
+            (floor != 0 && rssi2 > floor + SCAN_REL_MARGIN_RAW);
+        if (!gIsPeak && rssi2 > 0 && over2) {
             SYSTEM_DelayMs(10);
             const uint16_t rssi3 = scanInfo.rssi = GetRssi();
-            if (rssi3 >= thrRssi) {
-                if (scanVisitCandidate == scanInfo.f) {
-                    peak.f = scanInfo.f;
-                    peak.i = scanInfo.i;
-                    gIsPeak = true;
-                    UpdateNoiseOff();
-                    scanVisitCandidate = 0;
-                } else {
-                    scanVisitCandidate = scanInfo.f;
+            const bool over3 = (rssi3 >= thrRssi) ||
+                (floor != 0 && rssi3 > floor + SCAN_REL_MARGIN_RAW);
+            if (!gIsPeak && rssi3 > 0 && over3) {
+                uint8_t slot = SCAN_PERSIST_SLOTS;
+                for (uint8_t s = 0; s < SCAN_PERSIST_SLOTS; s++) {
+                    if (scanPersistF[s] == scanInfo.f) { slot = s; break; }
+                    if (slot == SCAN_PERSIST_SLOTS && scanPersistF[s] == 0) slot = s;
+                }
+                if (slot < SCAN_PERSIST_SLOTS && scanPersistF[slot] == scanInfo.f) {
+                    if (++scanPersistN[slot] >= 2) {
+                        peak.f = scanInfo.f;
+                        peak.i = scanInfo.i;
+                        gIsPeak = true;
+                        UpdateNoiseOff();
+                        scanPersistF[slot] = 0;
+                        scanPersistN[slot] = 0;
+                    }
+                } else if (slot < SCAN_PERSIST_SLOTS) {
+                    scanPersistF[slot] = scanInfo.f;
+                    scanPersistN[slot] = 1;
                 }
             }
         }
     }
-    else if (rssi < thrRssi && scanVisitCandidate == scanInfo.f) {
-        // Same frequency, now below gate: the candidate is gone.
-        scanVisitCandidate = 0;
+    else if (rssi < thrRssi) {
+        // Below both gates: a pending confirm of THIS frequency is gone.
+        // (Other frequencies' slots are untouched: they are the normal
+        // case between the two visits of a candidate.)
+        const uint16_t relGate = (floor != 0) ? (uint16_t)(floor + SCAN_REL_MARGIN_RAW) : thrRssi;
+        if (rssi < relGate) {
+            for (uint8_t s = 0; s < SCAN_PERSIST_SLOTS; s++) {
+                if (scanPersistF[s] == scanInfo.f) {
+                    scanPersistF[s] = 0;
+                    scanPersistN[s] = 0;
+                }
+            }
+        }
     }
+    // Vendor floor rule, fed from this visit's first read AFTER the gate.
+    if (scanFloorBin[bin] == 0) scanFloorBin[bin] = rssi;
+    else if (rssi < scanFloorBin[bin]) scanFloorBin[bin] = rssi;
+    else scanFloorBin[bin] = (uint16_t)((scanFloorBin[bin] * 7u + rssi) / 8u);
     if (!gIsPeak || !isListening) previousRssi = rssi;
     else if (rssi < previousRssi) previousRssi = rssi;
 
