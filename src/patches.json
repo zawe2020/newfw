@@ -102,6 +102,12 @@
       "orig_hex": "0203",
       "new_hex": "0003",
       "reason": "TX kill: FUN_0800d5bc transient 0x0302->0x0300 (keep AF_DAC|DISC)"
+    },
+    {
+      "addr": "0x0801B23F",
+      "orig_ascii": "NOZONE",
+      "new_ascii": "      ",
+      "reason": "remove NOZONE label from main menu (blank with spaces, same length; display label in format-string cluster)"
     }
   ]
 }
