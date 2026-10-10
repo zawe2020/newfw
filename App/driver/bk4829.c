@@ -319,14 +319,23 @@ void BK4819_InitAGC(ModulationMode_t modulation)
     if (modulation == MODULATION_AM)
     {
         BK4819_WriteRegister(BK4819_REG_14, 0x0000);
-        BK4819_WriteRegister(BK4819_REG_49, (0 << 14) | (50 << 7) | (32 << 0));
+        // Vendor AM-mode AGC-49 (FUN_0800587c AGC body for MODSEL=2):
+        // 0x2A42 — same (84<<7) topology as FM, low-field 66.
+        BK4819_WriteRegister(BK4819_REG_49, 0x2A42);
+    }
+    else if (modulation == MODULATION_USB)
+    {
+        BK4819_WriteRegister(BK4819_REG_14, 0x0019);
+        // Vendor USB-mode AGC-49 (MODSEL=1 body): 0x3F80 = (127<<7)|0,
+        // hottest AGC target of all modes — matches USB/satcom use.
+        BK4819_WriteRegister(BK4819_REG_49, 0x3F80);
     }
     else
     {
         BK4819_WriteRegister(BK4819_REG_14, 0x0019);
-        // Widened hysteresis 28 -> 36 dB (low 56 -> 48) so a carrier
-        // sitting between two gain ranges stops oscillating idx <-> idx.
-        BK4819_WriteRegister(BK4819_REG_49, (0 << 14) | (84 << 7) | (48 << 0));
+        // Vendor FM AGC-49 (MODSEL=0 submode-else and MODSEL=2 bodies):
+        // 0x2A42. Low-field 66 vs previous 48; top bits unchanged.
+        BK4819_WriteRegister(BK4819_REG_49, 0x2A42);
     }
     BK4819_WriteRegister(BK4819_REG_7B, 0x8420);
     BK4819_WriteRegister(BK4819_REG_7C, 0x8000); // per-index RSSI correction was never set
