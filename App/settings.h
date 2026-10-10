@@ -1,0 +1,190 @@
+/* Copyright 2023 Dual Tachyon
+ * https://github.com/DualTachyon
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *     Unless required by applicable law or agreed to in writing, software
+ *     distributed under the License is distributed on an "AS IS" BASIS,
+ *     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *     See the License for the specific language governing permissions and
+ *     limitations under the License.
+ */
+
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "frequencies.h"
+#include <helper/battery.h>
+#include "radio.h"
+#include <driver/backlight.h>
+
+enum POWER_OnDisplayMode_t {
+    POWER_ON_DISPLAY_MODE_MESSAGE,
+    POWER_ON_DISPLAY_MODE_LOGO,
+    POWER_ON_DISPLAY_MODE_NONE
+};
+typedef enum POWER_OnDisplayMode_t POWER_OnDisplayMode_t;
+
+enum TxLockModes_t {
+    F_LOCK_NONE,       // 0 = UNLOCK ALL   — TX on all frequencies
+    F_LOCK_ALL,        // 1 = DISABLE ALL  — TX blocked everywhere
+    F_LOCK_136_500,    // 2 = 136-500 MHz only
+    F_LOCK_PMR_LPD,    // 3 = PMR446 + LPD433 only
+    F_LOCK_LEN
+};
+
+enum {
+    TX_OFFSET_FREQUENCY_DIRECTION_OFF = 0,
+    TX_OFFSET_FREQUENCY_DIRECTION_ADD,
+    TX_OFFSET_FREQUENCY_DIRECTION_SUB
+};
+
+enum {
+    OUTPUT_POWER_LOW = 0, 
+    OUTPUT_POWER_MID,   
+    OUTPUT_POWER_HIGH,  
+    OUTPUT_POWER_LEN
+};
+
+enum ACTION_OPT_t {
+    ACTION_OPT_NONE = 0,
+    ACTION_OPT_FLASHLIGHT,
+    ACTION_OPT_MONITOR,
+    ACTION_OPT_PTT,
+    ACTION_OPT_BACKLIGHT,
+    ACTION_OPT_RXA,
+    ACTION_OPT_SQUELCH,
+    ACTION_OPT_LEN
+};
+
+
+enum ALARM_Mode_t {
+    ALARM_MODE_SITE = 0,
+    ALARM_MODE_TONE
+};
+typedef enum ALARM_Mode_t ALARM_Mode_t;
+
+enum ROGER_Mode_t {
+    ROGER_MODE_OFF = 0,
+    ROGER_MODE_MARIO,
+	ROGER_MODE_BLAST,
+	ROGER_MODE_R2D2,
+    ROGER_MODE_ROGER,
+    ROGER_MODE_AMBUL,
+    ROGER_MODE_OURO,
+    ROGER_MODE_KLAC,
+    ROGER_MODE_PIU,
+    ROGER_MODE_ICQ
+};
+typedef enum ROGER_Mode_t ROGER_Mode_t;
+
+enum CHANNEL_DisplayMode_t {
+    MDF_FREQUENCY = 0,
+    MDF_CHANNEL,
+    MDF_NAME,
+    MDF_NAME_FREQ
+};
+typedef enum CHANNEL_DisplayMode_t CHANNEL_DisplayMode_t;
+
+typedef struct {
+    uint16_t               ScreenChannel; // current channels set in the radio (memory or frequency channels)
+    uint16_t               FreqChannel; // last frequency channels used
+    uint16_t               MrChannel; // last memory channels used
+
+    // The actual VFO index (0-upper/1-lower) that is now used for RX, 
+    // It is being alternated by dual watch, and flipped by crossband
+    uint8_t               RX_VFO;
+
+    // The main VFO index (0-upper/1-lower) selected by the user
+    // 
+    uint8_t               TX_VFO;
+
+    uint8_t               field7_0xa;
+    uint8_t               field8_0xb;
+
+#ifdef ENABLE_FMRADIO
+    uint16_t          FM_SelectedFrequency;
+    uint8_t           FM_SelectedChannel;
+    bool              FM_IsMrMode;
+    uint16_t          FM_FrequencyPlaying;
+    uint8_t           FM_Band  : 2;
+    //uint8_t         FM_Space : 2;
+#endif
+
+    uint8_t               SQUELCH_LEVEL;
+    uint8_t               TX_TIMEOUT_TIMER;
+    bool                  KEY_LOCK;
+#ifdef ENABLE_FEAT_F4HWN
+    bool                  KEY_LOCK_PTT;
+    bool                  SET_NAV;
+#endif
+    bool                  FlashlightOnRX;     // flashlight blinking on incoming signal
+    uint8_t               CHANNEL_DISPLAY_MODE;
+    bool                  TAIL_TONE_ELIMINATION;
+    bool                  VFO_OPEN;
+    uint8_t               BATTERY_SAVE;
+    uint8_t               BACKLIGHT_TIME;
+    uint8_t               SCAN_RESUME_MODE;
+    uint8_t               SCAN_LIST_DEFAULT;
+    bool                  SCAN_LIST_ENABLED;
+    uint16_t              SCANLIST_PRIORITY_CH[6];
+    uint8_t               CURRENT_STATE;
+    uint8_t               CURRENT_LIST;
+    uint8_t               AUTO_KEYPAD_LOCK;
+    POWER_OnDisplayMode_t POWER_ON_DISPLAY_MODE;
+    ROGER_Mode_t          ROGER;
+    uint8_t               REPEATER_TAIL_TONE_ELIMINATION;
+    uint8_t               KEY_1_SHORT_PRESS_ACTION;
+    uint8_t               KEY_1_LONG_PRESS_ACTION;
+    uint8_t               KEY_2_SHORT_PRESS_ACTION;
+    uint8_t               KEY_2_LONG_PRESS_ACTION;
+    uint8_t               MIC_SENSITIVITY;
+    uint8_t               MIC_SENSITIVITY_TUNING;
+    int16_t               BK4819_XTAL_FREQ_LOW;
+    uint8_t               VOLUME_GAIN;
+    #ifdef ENABLE_FEAT_F4HWN
+        uint8_t           VOLUME_GAIN_BACKUP;
+    #endif
+    uint8_t               DAC_GAIN;
+    VFO_Info_t            VfoInfo[2];
+    uint8_t               KEY_M_LONG_PRESS_ACTION;
+    uint8_t               BACKLIGHT_MIN;
+    uint8_t               BACKLIGHT_MAX;
+    BATTERY_Type_t        BATTERY_TYPE;
+#ifdef ENABLE_RSSI_BAR
+    uint8_t               S0_LEVEL;
+    uint8_t               S9_LEVEL;
+    uint8_t               SCRAMBLING_TYPE;
+#endif
+} EEPROM_Config_t;
+
+extern EEPROM_Config_t gEeprom;
+
+void     SETTINGS_InitEEPROM(void);
+void     SETTINGS_LoadCalibration(void);
+uint32_t SETTINGS_FetchChannelFrequency(const uint16_t channel);
+void     SETTINGS_FetchChannelName(char *s, const uint16_t channel);
+void     SETTINGS_FactoryReset(bool bIsAll); // 0=NoCH, 1=ALL
+#ifdef ENABLE_FMRADIO
+    void SETTINGS_SaveFM(void);
+#endif
+void SETTINGS_SaveVfoIndices(void);
+void SETTINGS_SaveVfoIndicesFlush(void);
+void SETTINGS_SetVfoFrequency(uint32_t frequency);
+void SETTINGS_SaveSettings(void);
+void SETTINGS_SaveChannelName(uint16_t channel, const char * name);
+void SETTINGS_SaveChannel(uint16_t Channel, uint8_t VFO, const VFO_Info_t *pVFO, uint8_t Mode);
+void SETTINGS_SaveBatteryCalibration(const uint16_t * batteryCalibration);
+void SETTINGS_UpdateChannel(uint16_t channel, const VFO_Info_t *pVFO, bool keep);
+#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
+    void SETTINGS_WriteCurrentState(void);
+#endif
+
+#endif
