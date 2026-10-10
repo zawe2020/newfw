@@ -218,11 +218,15 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
             break;
 
         case KEY_7:
+            // F+7: channel scan (memory channels of the active scan list).
+            SPECTRUM_SetScanSource(1);
             APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
 
         case KEY_8:
+            // F+8: band scan (band entries stored in the channel memory).
+            SPECTRUM_SetScanSource(2);
             APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
@@ -609,8 +613,17 @@ static bool MAIN_QuickMenu(void)
 
     switch (sel) {
         case 0:
+            // CHANNEL SCAN: sweep the memory channels of the active list.
+            SPECTRUM_SetScanSource(1);
+            APP_RunSpectrum();
+            break;
         case 1:
+            // BAND SCAN: sweep the stored band entries.
+            SPECTRUM_SetScanSource(2);
+            APP_RunSpectrum();
+            break;
         case 2:
+            // RANGE SCAN: sweep around the current VFO frequency.
             APP_RunSpectrum();
             break;
         case 3:

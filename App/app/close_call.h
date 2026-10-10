@@ -6,4 +6,13 @@
 
 void APP_RunCloseCall(void);
 
+// Shared KA52M DynSQL model (persisted in the Close Call flash record at
+// 0x00A160): the spectrum engine uses the same D value so both capture
+// gates behave identically.
+uint16_t SPECTRUM_GetDynSql(void);
+uint16_t SPECTRUM_DynSqlDelta(void);
+void SPECTRUM_AdjustDynSql(int8_t dir);
+void SPECTRUM_SaveParams(void);
+void SPECTRUM_LoadParams(void);
+
 #endif

@@ -186,6 +186,7 @@ typedef struct PeakInfo
 
 void APP_RunSpectrum(void);
 void APP_RunSatcomSpectrum(void);
+void SPECTRUM_SetScanSource(uint8_t source);
 void ClearSettings(void);
 
 #endif /* ifndef SPECTRUM_H */

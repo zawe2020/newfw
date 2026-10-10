@@ -14,6 +14,7 @@
  *     limitations under the License.
  */
 #include "app/spectrum.h"
+#include "app/close_call.h"
 #include "misc.h"
 
 #if defined(ENABLE_UART) || defined(ENABLE_USB)
@@ -144,14 +145,8 @@ typedef enum AutoSensitivityProfile
     AUTO_SENS_N_ELEM
 } AutoSensitivityProfile;
 
-// Margin above the measured noise floor used by auto trigger.
-// 1 RSSI unit ~= 0.5 dB.
-static const uint8_t autoTriggerMarginRssi[AUTO_SENS_N_ELEM] = {
-    24, // weak  : +12 dB
-    16, // normal:  +8 dB (legacy behavior)
-    10, // strong:  +5 dB
-};
-static const char *autoSensitivityLabel[AUTO_SENS_N_ELEM] = {"WEAK", "NORM", "STRG"};
+// Kept for the persisted settings layout — the auto profiles were replaced
+// by the shared KA52M DynSQL gate (see below).
 static AutoSensitivityProfile autoSensitivity = AUTO_SENS_NORMAL;
 
 // Hysteresis and debounce for listen state.
@@ -163,6 +158,42 @@ static AutoSensitivityProfile autoSensitivity = AUTO_SENS_NORMAL;
 static uint8_t listenLowCount = 0;
 static uint16_t listenPrevRssi = RSSI_MAX_VALUE;
 static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
+
+// --- KA52M DynSQL gate + sweep sources -----------------------------------
+// The capture gate is a tracked noise baseline (scanFloor) plus the shared
+// DynSQL value D (see close_call.c). F+7/F+8 select the sweep source:
+// range around the VFO, memory channels of the active scan list, or band
+// entries stored in the last SPECTRUM_MAX_BANDS channel slots.
+static uint16_t scanFloor = 0;
+
+enum
+{
+    SCAN_SRC_RANGE = 0,
+    SCAN_SRC_CHANNELS = 1,
+    SCAN_SRC_BANDS = 2
+};
+static uint8_t scanSource = SCAN_SRC_RANGE;
+static uint8_t requestedScanSource = SCAN_SRC_RANGE;
+
+#define SPECTRUM_MAX_BANDS 50
+typedef struct
+{
+    uint32_t start;
+    uint32_t stop;
+    char name[12];
+} SpectrumBand_t;
+
+static SpectrumBand_t scanBands[SPECTRUM_MAX_BANDS];
+static uint8_t scanBandCount = 0;
+static uint8_t scanBandIndex = 0;
+
+static uint16_t scanChannel = 0;        // current MR channel during the sweep
+static uint16_t scanChannelFirst = 0;
+static uint16_t scanChannelLast = 0;
+static uint32_t scanChannelFirstF = 0;
+static uint32_t scanChannelLastF = 0;
+static uint16_t scanChannelCount = 0;
+static bool scanChannelPending = false;
 
 // EMA-smoothed RSSI for STILL display only (peak.rssi stays raw for trigger)
 static uint16_t rssiSmoothed = 0;
@@ -579,6 +610,10 @@ static uint16_t GetStepsCountDisplay()
 uint32_t GetBW() { return GetStepsCount() * GetScanStep(); }
 uint32_t GetFStart()
 {
+    if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+        return scanBands[scanBandIndex].start;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        return scanChannelFirstF;
     return IsCenterMode() ? currentFreq - (GetBW() >> 1) : currentFreq;
 }
 
@@ -590,6 +625,10 @@ uint32_t GetFEnd()
         return gScanRangeStop;
     }
 #endif
+    if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+        return scanBands[scanBandIndex].stop;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        return scanChannelLastF;
     return currentFreq + GetBW();
 }
 
@@ -698,14 +737,127 @@ static void ResetScanStats()
     scanInfo.fPeak = 0;
 }
 
+// Set the sweep source for the next APP_RunSpectrum() call (0 = range,
+// 1 = memory channels, 2 = band entries). Used by F+6/F+7/F+8 and the
+// Quick Menu.
+void SPECTRUM_SetScanSource(uint8_t source)
+{
+    requestedScanSource = (source <= SCAN_SRC_BANDS) ? source : SCAN_SRC_RANGE;
+}
+
+// Next valid memory channel from the active scan list, in the given
+// direction, wrapping around. Falls back to the first channel.
+static uint16_t StepScanChannel(int8_t dir)
+{
+    uint16_t next = RADIO_FindNextChannel((uint16_t)(scanChannel + dir), dir, true,
+                                          gEeprom.SCAN_LIST_DEFAULT);
+    if (next == 0xFFFF)
+        next = scanChannelFirst;
+    return next;
+}
+
+// Count and locate the valid channels of the active scan list.
+static void LoadScanChannels()
+{
+    const uint8_t list = gEeprom.SCAN_LIST_DEFAULT;
+
+    scanChannelCount = 0;
+    for (uint16_t ch = MR_CHANNEL_FIRST; ch <= MR_CHANNEL_LAST; ++ch)
+    {
+        if (RADIO_CheckValidChannel(ch, true, list))
+            scanChannelCount++;
+    }
+
+    scanChannelFirst  = RADIO_FindNextChannel(MR_CHANNEL_FIRST, 1, true, list);
+    scanChannelLast   = RADIO_FindNextChannel(MR_CHANNEL_LAST, -1, true, list);
+    scanChannelFirstF = SETTINGS_FetchChannelFrequency(scanChannelFirst);
+    scanChannelLastF  = SETTINGS_FetchChannelFrequency(scanChannelLast);
+    scanChannel = scanChannelFirst;
+    scanChannelPending = false;
+}
+
+// Load the band entries stored in the last SPECTRUM_MAX_BANDS channel slots:
+// frequency = start, offset = stop, name from the channel names.
+static void LoadScanBands()
+{
+    scanBandCount = 0;
+
+    for (uint8_t bd = 0; bd < SPECTRUM_MAX_BANDS; ++bd)
+    {
+        const uint16_t ch = (uint16_t)(bd + MR_CHANNELS_MAX - SPECTRUM_MAX_BANDS);
+        struct
+        {
+            uint32_t frequency;
+            uint32_t offset;
+        } info;
+        char name[12];
+
+        PY25Q16_ReadBuffer(ADRESS_CHANNELS + (uint32_t)ch * 16, &info, sizeof(info));
+        if (info.frequency < 1400000 || info.frequency > 116000000)
+            continue;
+        if (info.offset <= info.frequency)
+            continue;
+
+        PY25Q16_ReadBuffer(ADRESS_CHANNELS_NAMES + (uint32_t)ch * 16, name, 10);
+        name[10] = '\0';
+        for (char *p = name; *p; ++p)
+        {
+            if (*p < ' ' || *p > '~')
+                *p = '\0';
+        }
+        if (!name[0])
+            sprintf(name, "BAND %u", (unsigned)(scanBandCount + 1));
+
+        scanBands[scanBandCount].start = info.frequency;
+        scanBands[scanBandCount].stop = info.offset;
+        memcpy(scanBands[scanBandCount].name, name, sizeof(name));
+        scanBandCount++;
+    }
+
+    scanBandIndex = 0;
+}
+
 // Resets scan position and stats without touching the radio — safe to call
 // on every sweep restart because scanReg30 and the RF filter path remain
 // valid as long as the scan range hasn't changed.
 static void InitScanPosition()
 {
     ResetScanStats();
+
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        scanInfo.scanStep = GetScanStep();
+        scanInfo.measurementsCount = scanChannelCount;
+        if (scanChannelPending && RADIO_CheckValidChannel(scanChannel, true, gEeprom.SCAN_LIST_DEFAULT))
+            scanChannelPending = false;
+        else
+            scanChannel = scanChannelFirst;
+        scanInfo.i = 0;
+        scanInfo.f = SETTINGS_FetchChannelFrequency(scanChannel);
+        scanForward = true;
+        scanReturnPending = scanInfo.measurementsCount > 1;
+        return;
+    }
+
     scanInfo.scanStep = GetScanStep();
     scanInfo.measurementsCount = GetStepsCount();
+
+    if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+    {
+        uint32_t span = scanBands[scanBandIndex].stop - scanBands[scanBandIndex].start;
+        uint32_t step = GetScanStep();
+        uint32_t count = span / step + 1;
+        if (count > 1024)
+        {
+            count = 1024;
+            step = span / (count - 1);
+            if (step == 0)
+                step = 1;
+        }
+        scanInfo.scanStep = step;
+        scanInfo.measurementsCount = count;
+    }
+
     bool startFromLeft = scanStartFromLeft;
 #if SPECTRUM_INTERLACE_LARGE_SWEEPS
     interlacePhase = 0;
@@ -798,47 +950,15 @@ static void UpdateScanInfo()
 
 static void AutoTriggerLevel()
 {
-    if (manualSetFlag)
-        return;
-
-    if (scanInfo.rssiMin == RSSI_MAX_VALUE)
-        return; // no valid measurement yet
-
-    // Lightweight floor tracking with tiny memory/code footprint.
-    // Uses current sweep min, smoothed across sweeps.
-    if (autoNoiseFloor == RSSI_MAX_VALUE || settings.rssiTriggerLevel == RSSI_MAX_VALUE)
-    {
-        autoNoiseFloor = scanInfo.rssiMin;
-    }
-    else
-    {
-        autoNoiseFloor = (uint16_t)((3u * autoNoiseFloor + scanInfo.rssiMin + 2u) >> 2);
-    }
-
-    uint16_t target = autoNoiseFloor + autoTriggerMarginRssi[autoSensitivity];
-
+    // KA52M DynSQL model (shared with Close Call): the capture gate is the
+    // tracked noise baseline plus the DynSQL value D, in raw RSSI units.
+    // The baseline self-heals in Measure() — no auto profiles, no bulk
+    // resets. 50 = OFF (DYN) uses the fallback delta.
     uint16_t oldTrigger = settings.rssiTriggerLevel;
 
-    if (settings.rssiTriggerLevel == RSSI_MAX_VALUE)
-    {
-        // Fresh calibration (first sweep, or after step change): jump directly.
-        settings.rssiTriggerLevel = target;
-        redrawStatus = true;
-        return;
-    }
-
-    // Adaptive slew: follow noise floor changes with rate limiting.
-    // Faster convergence when the gap is large (e.g. after filter BW change).
-    int16_t diff  = (int16_t)target - (int16_t)settings.rssiTriggerLevel;
-    bool diffSign = diff < 0;
-    uint16_t absDiff = my_abs(diff);
-
-    if (absDiff > 4)
-    {
-        int16_t step = (absDiff > 12) ? 4 : ((absDiff > 6) ? 2 : 1);
-        settings.rssiTriggerLevel += diffSign ? -step : step;
-    }
-    // Dead zone ±4: hold steady to avoid jitter near target
+    settings.rssiTriggerLevel = (scanFloor == 0)
+        ? RSSI_MAX_VALUE
+        : (uint16_t)(scanFloor + SPECTRUM_DynSqlDelta());
 
     if (settings.rssiTriggerLevel != oldTrigger)
         redrawStatus = true;
@@ -861,7 +981,6 @@ static void UpdatePeakInfo()
 
 static uint8_t GetHistorySlot(uint16_t idx)
 {
-#ifdef ENABLE_SCAN_RANGES
     if (scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory))
     {
         uint32_t slot = (uint32_t)idx * ARRAY_SIZE(rssiHistory) / scanInfo.measurementsCount;
@@ -869,7 +988,6 @@ static uint8_t GetHistorySlot(uint16_t idx)
             slot = ARRAY_SIZE(rssiHistory) - 1;
         return (uint8_t)slot;
     }
-#endif
     return (uint8_t)idx;
 }
 
@@ -885,19 +1003,17 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 
     uint16_t prev = rssiHistory[slot];
 
-#ifdef ENABLE_SCAN_RANGES
     if (scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory))
     {
         if (prev == RSSI_MAX_VALUE)
             return;
-        // For large ranges: keep fast attack, soften decay to reduce flicker.
+        // For large sweeps: keep fast attack, soften decay to reduce flicker.
         if (rssi >= prev)
             rssiHistory[slot] = rssi;
         else
             rssiHistory[slot] = (uint16_t)((3u * prev + rssi) >> 2);
         return;
     }
-#endif
     // Attack/decay: instant rise, fast fall for stable display
     if (rssi >= prev) {
         rssiHistory[slot] = rssi;              // Attack: instant
@@ -910,15 +1026,25 @@ static void Measure()
 {
     uint16_t rssi = scanInfo.rssi = GetRssi();
     SetRssiHistory(scanInfo.i, rssi);
+
+    // KA52M DynSQL baseline (shared with Close Call): adopt the first
+    // measurement, drop instantly to a signal while listening, otherwise
+    // follow the noise with a slow IIR. 0 keeps the gate permissive.
+    if (rssi > 0)
+    {
+        if (scanFloor == 0)
+            scanFloor = rssi;
+        else if (isListening && rssi < scanFloor)
+            scanFloor = rssi;
+        else
+            scanFloor = (uint16_t)((scanFloor * 7u + rssi) / 8u);
+    }
 }
 
 static void RequestAutoTriggerRecalibration()
 {
-    if (!manualSetFlag)
-    {
-        settings.rssiTriggerLevel = RSSI_MAX_VALUE;
-        autoNoiseFloor = RSSI_MAX_VALUE;
-    }
+    // The DynSQL baseline is self-healing (adopt + IIR + instant drop in
+    // Measure()); a bulk reset here would replay the V0.0.11 deafness.
 }
 
 static void RearmRuntimeState()
@@ -953,6 +1079,7 @@ static void ResetSpectrumToDefaults()
     settings.modulationType = gTxVfo->Modulation;
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
     autoNoiseFloor = RSSI_MAX_VALUE;
+    scanFloor = 0;
 
     // Keep frequency/range unchanged; recompute move step from fresh scan params.
     settings.frequencyChangeStep = GetBW() >> 1;
@@ -996,37 +1123,13 @@ static void UpdateDbMax(bool inc)
     redrawStatus = true;
 }
 
-static void UpdateAutoSensitivity(bool inc)
-{
-    if (inc)
-    {
-        if (autoSensitivity < AUTO_SENS_STRONG)
-            autoSensitivity++;
-    }
-    else
-    {
-        if (autoSensitivity > AUTO_SENS_WEAK)
-            autoSensitivity--;
-    }
 
-    // Force immediate re-calibration to the new profile margin.
-    settings.rssiTriggerLevel = RSSI_MAX_VALUE;
-    redrawScreen = true;
-    redrawStatus = true;
-}
 
 static void UpdateRssiTriggerLevel(bool inc)
 {
-    if (inc)
-        settings.rssiTriggerLevel += 2;
-    else
-        settings.rssiTriggerLevel -= 2;
-
-    if (settings.rssiTriggerLevel > dbm2rssi(settings.dbMax))
-        UpdateDbMax(true);
-    else
-        ClampRssiTriggerLevel();
-
+    // KA52M DynSQL adjust (shared with Close Call): steps of 1 up to 20,
+    // 5 above; 50 = OFF (DYN) wraps both ways. Persisted on exit.
+    SPECTRUM_AdjustDynSql(inc ? 1 : -1);
     redrawScreen = true;
     redrawStatus = true;
 }
@@ -1559,29 +1662,14 @@ static void BuildCurrentSpectrumTopY(uint8_t *topY)
 
 static void DrawStatus()
 {
-    if (manualSetFlag)
-    {
-        char curStr[6];
-        char trigStr[6];
-
-        if (IsRssiHistoryInvalid(scanInfo.rssi))
-            sprintf(curStr, "--");
-        else
-            sprintf(curStr, "%d", Rssi2DBm(scanInfo.rssi));
-
-        if (monitorMode || settings.rssiTriggerLevel == RSSI_MAX_VALUE)
-            sprintf(trigStr, "--");
-        else
-            sprintf(trigStr, "%d", Rssi2DBm(settings.rssiTriggerLevel));
-
-        sprintf(String, "M %s/%s", curStr, trigStr);
-    }
+    // KA52M DynSQL: capture threshold = tracked noise baseline + D (shared
+    // with Close Call). 50 = OFF (DYN) uses the fallback delta; the arrow
+    // shows the current sweep direction.
+    uint16_t dynSql = SPECTRUM_GetDynSql();
+    if (dynSql == 50)
+        sprintf(String, "DYN %c", scanForward ? '>' : '<');
     else
-    {
-        // In AUTO, keep mode/profile display only (no current/trigger pair).
-        sprintf(String, "A:%s %c", autoSensitivityLabel[autoSensitivity],
-                scanForward ? '>' : '<');
-    }
+        sprintf(String, "D%d %c", dynSql, scanForward ? '>' : '<');
     
     GUI_DisplaySmallest(String, 0, 1, true, true);
 
@@ -1825,10 +1913,8 @@ static bool OnKeyDownCommon(uint8_t key) {
     {
     case KEY_3:
     case KEY_9:
-        if (manualSetFlag)
-            UpdateDbMax(isTrue);
-        else
-            UpdateAutoSensitivity(isTrue);
+        // dbMax zoom (the capture gate lives on STAR/F as DynSQL).
+        UpdateDbMax(isTrue);
         return true;
     case KEY_STAR:
     case KEY_F:
@@ -1862,6 +1948,26 @@ static void OnKeyDown(uint8_t key) {
         break;
     case KEY_UP:
     case KEY_DOWN:
+        // BAND mode: switch to the previous/next band and restart the sweep.
+        if (scanSource == SCAN_SRC_BANDS && scanBandCount > 1)
+        {
+            int8_t bandDir = GetDirection(key) ? 1 : -1;
+            scanBandIndex = (uint8_t)((scanBandIndex + scanBandCount + bandDir) % scanBandCount);
+            RelaunchScan();
+            redrawScreen = true;
+            redrawStatus = true;
+            break;
+        }
+        // CHANNEL mode: jump the sweep to the previous/next channel.
+        if (scanSource == SCAN_SRC_CHANNELS && scanChannelCount > 1)
+        {
+            scanChannel = StepScanChannel(GetDirection(key) ? 1 : -1);
+            scanChannelPending = true;
+            RelaunchScan();
+            redrawScreen = true;
+            redrawStatus = true;
+            break;
+        }
         // If the spectrum is currently receiving (green LED on),
         // force-stop RX and restart sweep in the requested direction.
         if (isListening) {
@@ -1895,13 +2001,7 @@ static void OnKeyDown(uint8_t key) {
         SetState(STILL);
         TuneToPeak();
         break;
-    case KEY_MENU:
-        // Short press toggles manual/auto.
-        manualSetFlag = !manualSetFlag;
-        if (!manualSetFlag)
-            settings.rssiTriggerLevel = RSSI_MAX_VALUE;
-        redrawStatus = true;
-        break;
+
     case KEY_EXIT:
         if (menuState)
         {
@@ -1911,6 +2011,8 @@ static void OnKeyDown(uint8_t key) {
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
         SaveSettings();
 #endif
+        // Persist the shared DynSQL D (Close Call reads the same record).
+        SPECTRUM_SaveParams();
 #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
         gEeprom.CURRENT_STATE = 0;
         SETTINGS_WriteCurrentState();
@@ -2221,6 +2323,16 @@ static void Scan()
 static void NextScanStep()
 {
     ++peak.t;
+
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        scanChannel = StepScanChannel(scanForward ? 1 : -1);
+        scanInfo.f = SETTINGS_FetchChannelFrequency(scanChannel);
+        if (scanForward) ++scanInfo.i;
+        else --scanInfo.i;
+        return;
+    }
+
     if (scanForward) {
         ++scanInfo.i;
         scanInfo.f += scanInfo.scanStep;
@@ -2233,7 +2345,9 @@ static void NextScanStep()
 #if SPECTRUM_INTERLACE_LARGE_SWEEPS
 static bool UseInterlacedSweep()
 {
-    return scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory) &&
+    // Channels step by channel number, not by frequency — never interlace.
+    return scanSource != SCAN_SRC_CHANNELS &&
+           scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory) &&
            interlaceStride > 1;
 }
 
@@ -2571,6 +2685,28 @@ void APP_RunSpectrum()
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
     LoadSettings();
 #endif
+    // Shared KA52M DynSQL (same persisted D value as Close Call) and a
+    // fresh noise baseline for this session.
+    SPECTRUM_LoadParams();
+    manualSetFlag = false;
+    scanFloor = 0;
+
+    // Sweep source requested by F+6/F+7/F+8 or the Quick Menu.
+    scanSource = requestedScanSource;
+    requestedScanSource = SCAN_SRC_RANGE;
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        LoadScanChannels();
+        if (scanChannelCount == 0)
+            scanSource = SCAN_SRC_RANGE;   // nothing to scan — fall back
+    }
+    else if (scanSource == SCAN_SRC_BANDS)
+    {
+        LoadScanBands();
+        if (scanBandCount == 0)
+            scanSource = SCAN_SRC_RANGE;   // no band entries — fall back
+    }
+
     // set the current frequency in the middle of the display
 #ifdef ENABLE_SCAN_RANGES
     if (gScanRangeStart)

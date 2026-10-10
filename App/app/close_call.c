@@ -402,18 +402,18 @@ static void CC_ApplyDim(void);
 static uint16_t ccDynSql    = 10;   // capture offset above the noise baseline
 static uint16_t ccDynSqlOff = 20;   // fallback delta used while 50 = OFF (DYN)
 
-static uint16_t SPECTRUM_GetDynSql(void)
+uint16_t SPECTRUM_GetDynSql(void)
 {
     return ccDynSql;
 }
 
-static uint16_t SPECTRUM_DynSqlDelta(void)
+uint16_t SPECTRUM_DynSqlDelta(void)
 {
     // 50 = OFF: fall back to the editable "DynSQL Off" delta.
     return (ccDynSql == 50) ? ccDynSqlOff : ccDynSql;
 }
 
-static void SPECTRUM_AdjustDynSql(int8_t dir)
+void SPECTRUM_AdjustDynSql(int8_t dir)
 {
     // Steps: 1 up to 20, then 5; 50 = OFF, wraps both ways (vendor model).
     if (dir >= 0) {
@@ -427,7 +427,7 @@ static void SPECTRUM_AdjustDynSql(int8_t dir)
     }
 }
 
-static void SPECTRUM_SaveParams(void)
+void SPECTRUM_SaveParams(void)
 {
     uint8_t rec[8];
     rec[0] = (uint8_t)(CC_PARAMS_MAGIC & 0xFF);
@@ -441,7 +441,7 @@ static void SPECTRUM_SaveParams(void)
     PY25Q16_WriteBuffer(CC_PARAMS_ADDR, rec, sizeof(rec), false);
 }
 
-static void CC_LoadDynSql(void)
+void SPECTRUM_LoadParams(void)
 {
     uint8_t rec[8];
     PY25Q16_ReadBuffer(CC_PARAMS_ADDR, rec, sizeof(rec));
@@ -469,7 +469,7 @@ static void CC_LoadPersisted(void)
     }
     // The capture threshold is the Close Call-owned KA52M DynSQL value,
     // persisted in its own flash record (UP/DOWN adjusts it here).
-    CC_LoadDynSql();
+    SPECTRUM_LoadParams();
 }
 
 static void CC_SavePersisted(void)
