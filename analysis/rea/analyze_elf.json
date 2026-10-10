@@ -1,0 +1,108 @@
+{
+  "evidence_id": "ev_d7b2477959c90ceb87f29d67c6795a2b33647a234e6c48b515bb04d9a5ec47c4",
+  "subject": {
+    "name": "ka52m.elf",
+    "digest": {
+      "sha256": "c6ab59caf3ca85532476f22a38c63c65d420d8d639ded382841e923f3e14898d"
+    },
+    "format": "elf",
+    "architecture": "arm",
+    "local_path": "/home/openchamber/workspaces/rewnfw/firmware/ka52m.elf"
+  },
+  "provider": {
+    "id": "rea-workflow",
+    "name": "REA composed investigation workflow",
+    "version": "1"
+  },
+  "analysis_profile": {
+    "provider": {
+      "id": "rea-workflow",
+      "name": "REA composed investigation workflow",
+      "version": "1"
+    },
+    "parameters": {
+      "upstream_analysis_profile": {
+        "provider": {
+          "id": "ghidra",
+          "name": "Ghidra",
+          "version": "12.1.4"
+        },
+        "parameters": {
+          "target_kind": "executable",
+          "target_format": "elf",
+          "architecture": "arm",
+          "available_architectures": [
+            "arm"
+          ],
+          "import_mode": "ephemeral-source-immutable",
+          "annotation_policy": "atomic-function-entry-metadata-v1",
+          "load_image_observations": "source-mappings-entry-context-v2",
+          "function_body_evidence": "complete-inclusive-ranges-v1",
+          "function_references": "complete-body-and-entry-reference-manager-v2",
+          "location_resolution": "explicit-address-exact-entry-symbol-first-v3",
+          "instruction_flow_evidence": "decoded-return-pcode-v1",
+          "process_launch": "inspected-jvm-launch-support-v1",
+          "jump_table_evidence": "typed-case-default-blocks-v1",
+          "decompiler_jump_loads": true,
+          "loader": "auto-from-header",
+          "language_id": "auto-from-header",
+          "compiler_spec_id": "auto-default",
+          "analyzer_preset": "ghidra-default"
+        },
+        "digest": "d6dcc035b9648ba2aa59ab7f114beeb9f76c9c94e5566de048b8c0495492de26"
+      },
+      "workflow_revision": 2
+    },
+    "digest": "539ae87a089f8e9cc48d8dfe6045113a342d9c0b239d427d77365e4fe1d5cf26"
+  },
+  "predicate_type": "rea.analysis",
+  "operation": "binary_overview",
+  "parameters": {},
+  "raw_result": null,
+  "normalized_result": {
+    "document": "target-c6ab59caf3ca.elf",
+    "segments": [
+      {
+        "name": ".text",
+        "start": "0x8000000",
+        "end": "0x801d53c",
+        "length": 120124
+      },
+      {
+        "name": ".shstrtab",
+        "start": ".shstrtab:0x0",
+        "end": ".shstrtab:0x11",
+        "length": 17
+      },
+      {
+        "name": "_elfHeader",
+        "start": "_elfHeader:0x0",
+        "end": "_elfHeader:0x34",
+        "length": 52
+      },
+      {
+        "name": "_elfProgramHeaders",
+        "start": "_elfProgramHeaders:0x0",
+        "end": "_elfProgramHeaders:0x20",
+        "length": 32
+      },
+      {
+        "name": "_elfSectionHeaders",
+        "start": "_elfSectionHeaders:0x0",
+        "end": "_elfSectionHeaders:0x78",
+        "length": 120
+      }
+    ],
+    "segment_count": 5,
+    "procedure_count": 381,
+    "string_count": 133
+  },
+  "confidence": "derived",
+  "authority": "shipped-artifact",
+  "environment": null,
+  "limitations": [
+    "Derived by an REA composed workflow."
+  ],
+  "locations": [],
+  "evidence_links": []
+}

@@ -1,0 +1,521 @@
+
+Discarded input sections
+
+ .text          0x00000000        0x0 build/bk_port.o
+ .data          0x00000000        0x0 build/bk_port.o
+ .bss           0x00000000        0x0 build/bk_port.o
+ .comment       0x00000000       0x46 build/bk_port.o
+ .text          0x00000000        0x0 build/cfg_port.o
+ .data          0x00000000        0x0 build/cfg_port.o
+ .bss           0x00000000        0x0 build/cfg_port.o
+ .comment       0x00000000       0x46 build/cfg_port.o
+ .text          0x00000000        0x0 build/close_call.o
+ .data          0x00000000        0x0 build/close_call.o
+ .bss           0x00000000        0x0 build/close_call.o
+ .comment       0x00000000       0x46 build/close_call.o
+ .text          0x00000000        0x0 build/quickmenu.o
+ .data          0x00000000        0x0 build/quickmenu.o
+ .bss           0x00000000        0x0 build/quickmenu.o
+ .comment       0x00000000       0x46 build/quickmenu.o
+ .text          0x00000000        0x0 build/sys_port.o
+ .data          0x00000000        0x0 build/sys_port.o
+ .bss           0x00000000        0x0 build/sys_port.o
+ .comment       0x00000000       0x46 build/sys_port.o
+ .text          0x00000000        0x0 build/ui_stub.o
+ .data          0x00000000        0x0 build/ui_stub.o
+ .bss           0x00000000        0x0 build/ui_stub.o
+ .comment       0x00000000       0x46 build/ui_stub.o
+
+Memory Configuration
+
+Name             Origin             Length             Attributes
+FLASH            0x0801d540         0x00002abc         xr
+RAM              0x20003c00         0x00000400         xrw
+*default*        0x00000000         0xffffffff
+
+Linker script and memory map
+
+LOAD build/bk_port.o
+LOAD build/cfg_port.o
+LOAD build/close_call.o
+LOAD build/quickmenu.o
+LOAD build/sys_port.o
+LOAD build/ui_stub.o
+                0x0801d540                        PORT_BASE = 0x801d540
+                0x20003c00                        PORT_RAM_BASE = 0x20003c00
+                0x00000400                        PORT_RAM_SIZE = 0x400
+
+.text           0x0801d540     0x2da0
+ *(.vectors.port)
+ *(.text*)
+ .text.BK4819_ReadRegister
+                0x0801d540        0xc build/bk_port.o
+                0x0801d540                BK4819_ReadRegister
+ .text.BK4819_WriteRegister
+                0x0801d54c        0xc build/bk_port.o
+                0x0801d54c                BK4819_WriteRegister
+ .text.BK4819_SetAGC
+                0x0801d558       0x30 build/bk_port.o
+                0x0801d558                BK4819_SetAGC
+ .text.BK4819_InitAGC
+                0x0801d588       0x70 build/bk_port.o
+                0x0801d588                BK4819_InitAGC
+ .text.BK4819_ToggleGpioOut
+                0x0801d5f8       0x28 build/bk_port.o
+                0x0801d5f8                BK4819_ToggleGpioOut
+ .text.BK4819_SetFilterBandwidth
+                0x0801d620       0x1c build/bk_port.o
+                0x0801d620                BK4819_SetFilterBandwidth
+ .text.BK4819_SetFrequency
+                0x0801d63c       0x16 build/bk_port.o
+                0x0801d63c                BK4819_SetFrequency
+ *fill*         0x0801d652        0x2 
+ .text.BK4819_SetAF
+                0x0801d654       0x14 build/bk_port.o
+                0x0801d654                BK4819_SetAF
+ .text.BK4819_RX_TurnOn
+                0x0801d668       0x24 build/bk_port.o
+                0x0801d668                BK4819_RX_TurnOn
+ .text.BK4819_SetupSquelch
+                0x0801d68c       0x56 build/bk_port.o
+                0x0801d68c                BK4819_SetupSquelch
+ *fill*         0x0801d6e2        0x2 
+ .text.BK4819_PickRXFilterPathBasedOnFrequency
+                0x0801d6e4       0x30 build/bk_port.o
+                0x0801d6e4                BK4819_PickRXFilterPathBasedOnFrequency
+ .text.BK4819_SetRxAudioGain
+                0x0801d714       0x10 build/bk_port.o
+                0x0801d714                BK4819_SetRxAudioGain
+ .text.BK4819_GetRSSI
+                0x0801d724        0xe build/bk_port.o
+                0x0801d724                BK4819_GetRSSI
+ *fill*         0x0801d732        0x2 
+ .text.BK4819_GetFrequencyScanResult
+                0x0801d734       0x30 build/bk_port.o
+                0x0801d734                BK4819_GetFrequencyScanResult
+ .text.BK4819_GetCxCSSScanResult
+                0x0801d764       0x58 build/bk_port.o
+                0x0801d764                BK4819_GetCxCSSScanResult
+ .text.BK4819_SetFrequencyScan
+                0x0801d7bc       0x10 build/bk_port.o
+                0x0801d7bc                BK4819_SetFrequencyScan
+ .text.DCS_GetCdcssCode
+                0x0801d7cc       0x84 build/cfg_port.o
+                0x0801d7cc                DCS_GetCdcssCode
+ .text.DCS_GetCtcssCode
+                0x0801d850       0x2c build/cfg_port.o
+                0x0801d850                DCS_GetCtcssCode
+ .text.RADIO_InitInfo
+                0x0801d87c       0x2c build/cfg_port.o
+                0x0801d87c                RADIO_InitInfo
+ .text.RADIO_SetModulation
+                0x0801d8a8       0x68 build/cfg_port.o
+                0x0801d8a8                RADIO_SetModulation
+ .text.SETTINGS_SaveChannel
+                0x0801d910        0x2 build/cfg_port.o
+                0x0801d910                SETTINGS_SaveChannel
+ .text.SETTINGS_SaveSettings
+                0x0801d912        0x2 build/cfg_port.o
+                0x0801d912                SETTINGS_SaveSettings
+ .text.SETTINGS_SaveVfoIndices
+                0x0801d914        0x2 build/cfg_port.o
+                0x0801d914                SETTINGS_SaveVfoIndices
+ .text.PY25Q16_ReadBuffer
+                0x0801d916        0xc build/cfg_port.o
+                0x0801d916                PY25Q16_ReadBuffer
+ .text.PY25Q16_WriteBuffer
+                0x0801d922        0x2 build/cfg_port.o
+                0x0801d922                PY25Q16_WriteBuffer
+ .text.PY25Q16_SectorErase
+                0x0801d924        0x2 build/cfg_port.o
+                0x0801d924                PY25Q16_SectorErase
+ *fill*         0x0801d926        0x2 
+ .text.CC_SavePersisted
+                0x0801d928       0x20 build/close_call.o
+ .text.CC_IsBlocked
+                0x0801d948       0x34 build/close_call.o
+ .text.CC_Discover
+                0x0801d97c       0x8c build/close_call.o
+ .text.CC_IsAirband
+                0x0801da08       0x34 build/close_call.o
+ .text.CC_FailFind
+                0x0801da3c       0x2c build/close_call.o
+ .text.CC_HandleDiscovery
+                0x0801da68       0x38 build/close_call.o
+ .text.CC_SetMaxGain
+                0x0801daa0       0x48 build/close_call.o
+ .text.CC_RestartCounter
+                0x0801dae8       0xd0 build/close_call.o
+ .text.CC_ApplyDim
+                0x0801dbb8       0x38 build/close_call.o
+ .text.CC_FormatFreq
+                0x0801dbf0       0x38 build/close_call.o
+ .text.CC_TuneShow
+                0x0801dc28       0x58 build/close_call.o
+ .text.CC_ArmScan
+                0x0801dc80       0x5c build/close_call.o
+ .text.CC_AirFloorFeed
+                0x0801dcdc       0x4c build/close_call.o
+ .text.CC_ProbeAt
+                0x0801dd28       0x34 build/close_call.o
+ .text.CC_WalkPeak
+                0x0801dd5c      0x122 build/close_call.o
+ *fill*         0x0801de7e        0x2 
+ .text.CC_ProbeRssi
+                0x0801de80       0x98 build/close_call.o
+ .text.CC_FailRemove
+                0x0801df18       0x1c build/close_call.o
+ .text.CC_Block
+                0x0801df34       0x3c build/close_call.o
+ .text.CC_OpenAudio.constprop.0
+                0x0801df70       0x20 build/close_call.o
+ .text.CC_Release
+                0x0801df90       0x54 build/close_call.o
+ .text.CC_Render
+                0x0801dfe4      0x218 build/close_call.o
+ .text.CC_Verify
+                0x0801e1fc      0x22c build/close_call.o
+ .text.CC_SquelchFromConfig
+                0x0801e428       0x70 build/close_call.o
+ .text.CC_OpenAudio.part.0
+                0x0801e498       0x54 build/close_call.o
+ .text.CC_LockOn
+                0x0801e4ec      0x100 build/close_call.o
+ .text.CC_HandleKey.constprop.0
+                0x0801e5ec      0x2e4 build/close_call.o
+ .text.APP_RunCloseCall
+                0x0801e8d0     0x1270 build/close_call.o
+                0x0801e8d0                APP_RunCloseCall
+ .text.qm_render
+                0x0801fb40       0x64 build/quickmenu.o
+ .text.APP_RunQuickMenu
+                0x0801fba4       0xb8 build/quickmenu.o
+                0x0801fba4                APP_RunQuickMenu
+ .text.udivmod  0x0801fc5c       0x3a build/sys_port.o
+ *fill*         0x0801fc96        0x2 
+ .text.SYSTEM_DelayMs
+                0x0801fc98        0xc build/sys_port.o
+                0x0801fc98                SYSTEM_DelayMs
+ .text.SYSTICK_DelayUs
+                0x0801fca4       0x1c build/sys_port.o
+                0x0801fca4                SYSTICK_DelayUs
+ .text.__aeabi_uidiv
+                0x0801fcc0        0xa build/sys_port.o
+                0x0801fcc0                __aeabi_uidiv
+ .text.__aeabi_uidivmod
+                0x0801fcca       0x12 build/sys_port.o
+                0x0801fcca                __aeabi_uidivmod
+ .text.__aeabi_idiv
+                0x0801fcdc       0x20 build/sys_port.o
+                0x0801fcdc                __aeabi_idiv
+ .text.__aeabi_idivmod
+                0x0801fcfc       0x30 build/sys_port.o
+                0x0801fcfc                __aeabi_idivmod
+ .text.memset   0x0801fd2c       0x10 build/sys_port.o
+                0x0801fd2c                memset
+ .text.memmove  0x0801fd3c       0x22 build/sys_port.o
+                0x0801fd3c                memmove
+ .text.strlen   0x0801fd5e       0x10 build/sys_port.o
+                0x0801fd5e                strlen
+ *fill*         0x0801fd6e        0x2 
+ .text.snprintf_
+                0x0801fd70      0x178 build/sys_port.o
+                0x0801fd70                snprintf_
+ .text.ui_note  0x0801fee8       0x10 build/ui_stub.o
+ .text.UI_PrintStringSmallNormal
+                0x0801fef8        0xa build/ui_stub.o
+                0x0801fef8                UI_PrintStringSmallNormal
+ .text.UI_PrintStringSmallBold
+                0x0801ff02        0xa build/ui_stub.o
+                0x0801ff02                UI_PrintStringSmallBold
+ .text.UI_DisplayFrequency
+                0x0801ff0c        0xa build/ui_stub.o
+                0x0801ff0c                UI_DisplayFrequency
+ .text.UI_DisplayClear
+                0x0801ff16        0x2 build/ui_stub.o
+                0x0801ff16                UI_DisplayClear
+ .text.ST7565_BlitFullScreen
+                0x0801ff18        0x2 build/ui_stub.o
+                0x0801ff18                ST7565_BlitFullScreen
+ .text.BACKLIGHT_SetBrightness
+                0x0801ff1a        0x2 build/ui_stub.o
+                0x0801ff1a                BACKLIGHT_SetBrightness
+ .text.BACKLIGHT_Update
+                0x0801ff1c        0x2 build/ui_stub.o
+                0x0801ff1c                BACKLIGHT_Update
+ .text.GPIO_EnableAudioPath
+                0x0801ff1e        0x2 build/ui_stub.o
+                0x0801ff1e                GPIO_EnableAudioPath
+ .text.GPIO_DisableAudioPath
+                0x0801ff20        0x2 build/ui_stub.o
+                0x0801ff20                GPIO_DisableAudioPath
+ *fill*         0x0801ff22        0x2 
+ .text.KEYBOARD_GetKey
+                0x0801ff24       0x14 build/ui_stub.o
+                0x0801ff24                KEYBOARD_GetKey
+ *(.rodata*)
+ .rodata.CSWTCH.15
+                0x0801ff38        0x8 build/bk_port.o
+ .rodata.DCS_Options
+                0x0801ff40       0xd0 build/cfg_port.o
+                0x0801ff40                DCS_Options
+ .rodata.CTCSS_Options
+                0x08020010       0x64 build/cfg_port.o
+                0x08020010                CTCSS_Options
+ .rodata.CC_FormatFreq.str1.1
+                0x08020074      0x12d build/close_call.o
+                                  0x8 (size before relaxing)
+ .rodata.CC_TuneShow.str1.1
+                0x080201a1       0x1a build/close_call.o
+ .rodata.CC_Render.str1.1
+                0x080201a1       0x4e build/close_call.o
+ *fill*         0x080201a1        0x1 
+ .rodata.CC_SquelchFromConfig.cst2
+                0x080201a2        0x6 build/close_call.o
+                                  0x2 (size before relaxing)
+ .rodata.CC_HandleKey.constprop.0.str1.1
+                0x080201a8       0x1f build/close_call.o
+ .rodata.APP_RunCloseCall.str1.1
+                0x080201a8       0x5c build/close_call.o
+ .rodata.APP_RunCloseCall.cst2
+                0x080201a8        0x2 build/close_call.o
+ .rodata.str1.1
+                0x080201a8       0x38 build/close_call.o
+ .rodata.ccPresets
+                0x080201a8       0xdc build/close_call.o
+ .rodata.ccRepeaterShifts
+                0x08020284       0x50 build/close_call.o
+ .rodata.qm_render.str1.1
+                0x080202d4       0x11 build/quickmenu.o
+ .rodata.APP_RunQuickMenu.cst2
+                0x080202d4        0x2 build/quickmenu.o
+ .rodata.str1.1
+                0x080202d4       0x16 build/quickmenu.o
+ .rodata.qm_labels
+                0x080202d4        0xc build/quickmenu.o
+ .rodata.snprintf_.str1.1
+                0x080202e0        0x1 build/sys_port.o
+
+.glue_7         0x080202e0        0x0
+ .glue_7        0x080202e0        0x0 linker stubs
+
+.glue_7t        0x080202e0        0x0
+ .glue_7t       0x080202e0        0x0 linker stubs
+
+.vfp11_veneer   0x080202e0        0x0
+ .vfp11_veneer  0x080202e0        0x0 linker stubs
+
+.v4_bx          0x080202e0        0x0
+ .v4_bx         0x080202e0        0x0 linker stubs
+
+.iplt           0x080202e0        0x0
+ .iplt          0x080202e0        0x0 build/bk_port.o
+
+.rel.dyn        0x080202e0        0x0
+ .rel.iplt      0x080202e0        0x0 build/bk_port.o
+
+.data           0x20003c00        0x4 load address 0x080202e0
+                0x20003c00                        _sdata = .
+ *(.data*)
+ .data.ccAirWinMin
+                0x20003c00        0x2 build/close_call.o
+ .data.ccThresholdDbm
+                0x20003c02        0x1 build/close_call.o
+ .data.ccPreset
+                0x20003c03        0x1 build/close_call.o
+                0x20003c04                        _edata = .
+
+.igot.plt       0x20003c04        0x0 load address 0x080202e4
+ .igot.plt      0x20003c04        0x0 build/bk_port.o
+
+.bss            0x20003c04      0x34c load address 0x080202e4
+                0x20003c04                        _sbss = .
+ *(.bss*)
+ .bss.gpio33_state
+                0x20003c04        0x1 build/bk_port.o
+ .bss.gRequestDisplayScreen
+                0x20003c05        0x1 build/bk_port.o
+                0x20003c05                gRequestDisplayScreen
+ .bss.gScreenToDisplay
+                0x20003c06        0x1 build/bk_port.o
+                0x20003c06                gScreenToDisplay
+ .bss.gUpdateDisplay
+                0x20003c07        0x1 build/bk_port.o
+                0x20003c07                gUpdateDisplay
+ .bss.gEnableSpeaker
+                0x20003c08        0x1 build/bk_port.o
+                0x20003c08                gEnableSpeaker
+ *fill*         0x20003c09        0x3 
+ .bss.gEeprom   0x20003c0c       0xc8 build/bk_port.o
+                0x20003c0c                gEeprom
+ .bss.gVfoConfigureMode
+                0x20003cd4        0x1 build/cfg_port.o
+                0x20003cd4                gVfoConfigureMode
+ *fill*         0x20003cd5        0x1 
+ .bss.ccAirSweepQuietMs
+                0x20003cd6        0x2 build/close_call.o
+ .bss.ccAirSweepBestRssi
+                0x20003cd8        0x2 build/close_call.o
+ *fill*         0x20003cda        0x2 
+ .bss.ccAirSweepBestF
+                0x20003cdc        0x4 build/close_call.o
+ .bss.ccAirSweepNext
+                0x20003ce0        0x4 build/close_call.o
+ .bss.ccAirSweeping
+                0x20003ce4        0x1 build/close_call.o
+ .bss.ccThrDirty
+                0x20003ce5        0x1 build/close_call.o
+ .bss.ccThrSaveMs
+                0x20003ce6        0x2 build/close_call.o
+ .bss.ccTonePeekMs
+                0x20003ce8        0x2 build/close_call.o
+ .bss.ccToneCode
+                0x20003cea        0x1 build/close_call.o
+ .bss.ccToneType
+                0x20003ceb        0x1 build/close_call.o
+ .bss.ccLogged  0x20003cec        0x1 build/close_call.o
+ *fill*         0x20003ced        0x1 
+ .bss.ccQualifyMs
+                0x20003cee        0x2 build/close_call.o
+ .bss.ccLogHdrNext
+                0x20003cf0        0x2 build/close_call.o
+ .bss.ccLogSel  0x20003cf2        0x1 build/close_call.o
+ .bss.ccLogView
+                0x20003cf3        0x1 build/close_call.o
+ .bss.ccLogHead
+                0x20003cf4        0x1 build/close_call.o
+ .bss.ccLogCount
+                0x20003cf5        0x1 build/close_call.o
+ .bss.ccMenuSel
+                0x20003cf6        0x1 build/close_call.o
+ .bss.ccMenuOpen
+                0x20003cf7        0x1 build/close_call.o
+ .bss.ccDimMs   0x20003cf8        0x4 build/close_call.o
+ .bss.ccDimLevel
+                0x20003cfc        0x1 build/close_call.o
+ *fill*         0x20003cfd        0x1 
+ .bss.ccFineTuneMs
+                0x20003cfe        0x2 build/close_call.o
+ .bss.ccTuned   0x20003d00        0x1 build/close_call.o
+ *fill*         0x20003d01        0x1 
+ .bss.ccStaleLatchAge
+                0x20003d02        0x2 build/close_call.o
+ .bss.ccStaleLatchValid
+                0x20003d04        0x1 build/close_call.o
+ *fill*         0x20003d05        0x3 
+ .bss.ccStaleLatchFreq
+                0x20003d08        0x4 build/close_call.o
+ .bss.ccDefMs   0x20003d0c        0x2 build/close_call.o
+ .bss.ccDefRssi
+                0x20003d0e        0x2 build/close_call.o
+ .bss.ccDefFreq
+                0x20003d10        0x4 build/close_call.o
+ .bss.ccFailLedger
+                0x20003d14       0x30 build/close_call.o
+ .bss.ccStaleMatchStreak
+                0x20003d44        0x1 build/close_call.o
+ .bss.ccSkipStreak
+                0x20003d45        0x1 build/close_call.o
+ .bss.ccStaleFires
+                0x20003d46        0x1 build/close_call.o
+ .bss.ccCapStreak
+                0x20003d47        0x1 build/close_call.o
+ .bss.ccCapFreq
+                0x20003d48        0x4 build/close_call.o
+ .bss.ccPathDwellMs
+                0x20003d4c        0x2 build/close_call.o
+ .bss.ccSkipMs  0x20003d4e        0x2 build/close_call.o
+ .bss.ccSkipFreq
+                0x20003d50        0x4 build/close_call.o
+ .bss.ccArmSettleMs
+                0x20003d54        0x2 build/close_call.o
+ .bss.ccCooldownMs
+                0x20003d56        0x2 build/close_call.o
+ .bss.ccAirWinCount
+                0x20003d58        0x1 build/close_call.o
+ *fill*         0x20003d59        0x1 
+ .bss.ccAirFloor
+                0x20003d5a        0x2 build/close_call.o
+ .bss.ccLiveRssi
+                0x20003d5c        0x2 build/close_call.o
+ .bss.ccSilentMs
+                0x20003d5e        0x2 build/close_call.o
+ .bss.ccTuneMsg
+                0x20003d60       0x14 build/close_call.o
+ .bss.ccHintMs  0x20003d74        0x2 build/close_call.o
+ *fill*         0x20003d76        0x2 
+ .bss.ccHintMsg
+                0x20003d78        0x4 build/close_call.o
+ .bss.ccThrHintMs
+                0x20003d7c        0x2 build/close_call.o
+ .bss.ccAgeMs   0x20003d7e        0x2 build/close_call.o
+ .bss.ccGoneMs  0x20003d80        0x2 build/close_call.o
+ *fill*         0x20003d82        0x2 
+ .bss.ccSeenFreq
+                0x20003d84        0x4 build/close_call.o
+ .bss.ccLastHitFreq
+                0x20003d88        0x4 build/close_call.o
+ .bss.ccLastHitCount
+                0x20003d8c        0x1 build/close_call.o
+ .bss.ccDiscoveryView
+                0x20003d8d        0x1 build/close_call.o
+ .bss.ccDiscoveryCount
+                0x20003d8e        0x1 build/close_call.o
+ *fill*         0x20003d8f        0x1 
+ .bss.ccDiscoveryRssi
+                0x20003d90       0x60 build/close_call.o
+ .bss.ccDiscovery
+                0x20003df0       0xc0 build/close_call.o
+ .bss.ccBlockedCount
+                0x20003eb0        0x1 build/close_call.o
+ *fill*         0x20003eb1        0x3 
+ .bss.ccBlocked
+                0x20003eb4       0x80 build/close_call.o
+ .bss.ccWeakSlices
+                0x20003f34        0x1 build/close_call.o
+ *fill*         0x20003f35        0x1 
+ .bss.ccLockMs  0x20003f36        0x2 build/close_call.o
+ .bss.ccLocked  0x20003f38        0x1 build/close_call.o
+ *fill*         0x20003f39        0x1 
+ .bss.ccSquelchRssi
+                0x20003f3a        0x2 build/close_call.o
+ .bss.ccRssi    0x20003f3c        0x2 build/close_call.o
+ *fill*         0x20003f3e        0x2 
+ .bss.ccKnownGood
+                0x20003f40        0x4 build/close_call.o
+ .bss.ccFoundFreq
+                0x20003f44        0x4 build/close_call.o
+ .bss.ccFirstUHF
+                0x20003f48        0x1 build/close_call.o
+ .bss.ccRunning
+                0x20003f49        0x1 build/close_call.o
+ .bss.qm_light_on
+                0x20003f4a        0x1 build/quickmenu.o
+ .bss.qm_cursor
+                0x20003f4b        0x1 build/quickmenu.o
+ .bss.ui_ring_head
+                0x20003f4c        0x4 build/ui_stub.o
+ *(COMMON)
+                0x20003f50                        _ebss = .
+
+/DISCARD/
+ *(.comment)
+ *(.note*)
+ *(.eh_frame*)
+OUTPUT(build/cc_port.elf elf32-littlearm)
+LOAD linker stubs
+
+.ARM.attributes
+                0x00000000       0x2c
+ .ARM.attributes
+                0x00000000       0x2c build/bk_port.o
+ .ARM.attributes
+                0x0000002c       0x2c build/cfg_port.o
+ .ARM.attributes
+                0x00000058       0x2c build/close_call.o
+ .ARM.attributes
+                0x00000084       0x2c build/quickmenu.o
+ .ARM.attributes
+                0x000000b0       0x2c build/sys_port.o
+ .ARM.attributes
+                0x000000dc       0x2c build/ui_stub.o

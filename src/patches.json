@@ -1,0 +1,107 @@
+{
+  "comment": "In-place debrand patches for ka52m.ouro.V.5.9.w base. All replacements are same-length (null-padded); no code moves, no size change.",
+  "patches": [
+    {
+      "addr": "0x0801B0A9",
+      "new_ascii": "UV-K1",
+      "orig_ascii": "OURO.SU",
+      "reason": "menu/option string: OURO.SU -> UV-K1"
+    },
+    {
+      "addr": "0x0801B1AB",
+      "new_ascii": "         ",
+      "orig_ascii": "OUROBEANS",
+      "reason": "mini-app title: blank the OUROBEANS brand, keep key hints"
+    },
+    {
+      "addr": "0x0801B414",
+      "new_ascii": "UV-K1",
+      "orig_ascii": "OUROBOROS",
+      "reason": "menu label: OUROBOROS -> UV-K1"
+    },
+    {
+      "addr": "0x0801B466",
+      "new_ascii": "UV-K1 RADIO",
+      "orig_ascii": "WELCOME PILOT",
+      "reason": "boot screen PONMSG: show UV-K1 RADIO"
+    },
+    {
+      "addr": "0x0801B6A4",
+      "new_ascii": "UV-K1",
+      "orig_ascii": "UV-K5",
+      "reason": "battery profile label"
+    },
+    {
+      "addr": "0x0801B6C1",
+      "new_ascii": "UV-K1",
+      "orig_ascii": "UV-K5",
+      "reason": "battery profile label"
+    },
+    {
+      "addr": "0x0801BCE0",
+      "new_ascii": "UV-K1 V.5.9",
+      "orig_ascii": "KA-52M V.5.9",
+      "reason": "version string"
+    },
+    {
+      "addr": "0x0801BCED",
+      "new_ascii": "UV-K1",
+      "orig_ascii": "KA-52M",
+      "reason": "model string"
+    },
+    {
+      "addr": "0x0801BCFA",
+      "new_ascii": "UV-K1 RADIO V.5.9\r\n",
+      "orig_ascii": "UV-K5 Firmware, + V.5.9\r\n",
+      "reason": "UART/version banner"
+    },
+    {
+      "addr": "0x0801BE8B",
+      "new_ascii": "K1",
+      "orig_ascii": "OURO",
+      "reason": "option list entry: OURO -> K1"
+    },
+    {
+      "addr": "0x0800D230",
+      "orig_hex": "FEc1",
+      "new_hex": "F0c1",
+      "reason": "TX kill: FUN_0800d198 pool 0xC1FE->0xC1F0 (clear TX_DSP/MIC/PA)"
+    },
+    {
+      "addr": "0x0800F7AC",
+      "orig_hex": "FEc1",
+      "new_hex": "F0c1",
+      "reason": "TX kill: FUN_0800f60c pool 0xC1FE->0xC1F0"
+    },
+    {
+      "addr": "0x08011204",
+      "orig_hex": "FEc1",
+      "new_hex": "F0c1",
+      "reason": "TX kill: FUN_08011198 pool 0xC1FE->0xC1F0"
+    },
+    {
+      "addr": "0x0800D224",
+      "orig_hex": "FAc3",
+      "new_hex": "F0c3",
+      "reason": "TX kill: FUN_0800d198 pool 0xC3FA->0xC3F0"
+    },
+    {
+      "addr": "0x0800F7C4",
+      "orig_hex": "FAc3",
+      "new_hex": "F0c3",
+      "reason": "TX kill: FUN_0800f60c pool 0xC3FA->0xC3F0"
+    },
+    {
+      "addr": "0x080111F8",
+      "orig_hex": "FAc3",
+      "new_hex": "F0c3",
+      "reason": "TX kill: FUN_08011198 pool 0xC3FA->0xC3F0"
+    },
+    {
+      "addr": "0x0800D774",
+      "orig_hex": "0203",
+      "new_hex": "0003",
+      "reason": "TX kill: FUN_0800d5bc transient 0x0302->0x0300 (keep AF_DAC|DISC)"
+    }
+  ]
+}
