@@ -680,7 +680,20 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     SetF(peak.f);
     SYSTEM_DelayMs(20);
     uint16_t rssi2 = GetRssi();
-    return rssi2 != 0 && rssi2 + 10 >= peak.rssi && rssi2 >= openLevel;
+    SYSTEM_DelayMs(20);
+    uint16_t rssi3 = GetRssi();
+
+    // The carrier must still be there, above the gate, and STABLE between the
+    // two confirm reads: static noise fluctuates far more than 4 raw units
+    // (2 dB) over 20 ms, a real carrier does not. This is what keeps the
+    // squelch closed on noise-only channels even with a low DynSQL D.
+    if (rssi2 == 0 || rssi3 == 0)
+        return false;
+    if (rssi2 < openLevel || rssi3 < openLevel)
+        return false;
+    if (rssi2 + 10 < peak.rssi)
+        return false;
+    return (rssi2 > rssi3 ? rssi2 - rssi3 : rssi3 - rssi2) <= 4;
 }
 
 static void ToggleAudio(bool on)
@@ -1147,6 +1160,11 @@ static void UpdateRssiTriggerLevel(bool inc)
     // KA52M DynSQL adjust (shared with Close Call): steps of 1 up to 20,
     // 5 above; 50 = OFF (DYN) wraps both ways. Persisted on exit.
     SPECTRUM_AdjustDynSql(inc ? 1 : -1);
+    // Apply immediately: the release threshold and the next open gate must
+    // follow the new D without waiting for the next sweep end.
+    settings.rssiTriggerLevel = (scanFloor == 0)
+        ? RSSI_MAX_VALUE
+        : (uint16_t)(scanFloor + SPECTRUM_DynSqlDelta());
     redrawScreen = true;
     redrawStatus = true;
 }
@@ -1724,37 +1742,36 @@ static void DrawStatus()
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
 static void ShowChannelName(uint32_t f)
 {
-    static uint32_t channelF = 0;
-    static char channelName[12]; 
-    f = NormalizeScanFrequency(f);
-
-    // Channel name starts at x=43 (fixed), leaving room for the dBm
-    // string on the left (max ~40 px) and battery indicator at x=116.
-    // Clear first so a shorter name doesn't leave stale pixels.
+    // Context tag on the STATUS row (page 0), right of the D<dynsql> arrow
+    // and aligned with the frequency below (both at x=43): channel name
+    // (channel scan), band name (band scan) or frequency band (range scan).
+    // Cleared first so a shorter text doesn't leave stale pixels.
+    (void)f;
     memset(&gStatusLine[43], 0, 116 - 43);
 
-    if (isListening)
+    static char contextName[12];
+    contextName[0] = 0;
+
+    if (scanSource == SCAN_SRC_CHANNELS)
     {
-        if (f != channelF) {
-            channelF = f;
-            unsigned int i;
-            channelName[0] = 0;
-            for (i = 0; IS_MR_CHANNEL(i); i++)
-            {
-                if (RADIO_CheckValidChannel(i, false, 0))
-                {
-                    if (SETTINGS_FetchChannelFrequency(i) == channelF)
-                    {
-                        SETTINGS_FetchChannelName(channelName, i);
-                        break;
-                    }
-                }
-            }
-        }
-        if (channelName[0] != 0) {
-            UI_PrintStringSmallBufferNormal(channelName, gStatusLine + 43);
-        }
+        SETTINGS_FetchChannelName(contextName, scanChannel);
+        if (contextName[0] == 0)
+            sprintf(contextName, "CH%u", (unsigned)scanChannel);
     }
+    else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+    {
+        snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
+    }
+    else
+    {
+        static const char *bandNames[7] = {"50M", "108M", "137M", "174M", "350M", "400M", "470M"};
+        FREQUENCY_Band_t band = FREQUENCY_GetBand(currentFreq);
+        if (band != BAND_NONE)
+            snprintf(contextName, sizeof(contextName), "%s", bandNames[band]);
+    }
+
+    if (contextName[0] != 0)
+        UI_PrintStringSmallBufferNormal(contextName, gStatusLine + 43);
 
     ST7565_BlitStatusLine();
 }
@@ -1771,40 +1788,6 @@ static void DrawF(uint32_t f)
     // Align frequency with channel name in status bar (both at x=43).
     // Left-aligned (End == Start = 43) so it does not collide with BW at x=108.
     UI_PrintStringSmallNormal(String, 43, 43, 0);
-
-    // Row-0 context tag at the far left: channel name (channel scan), band
-    // name (band scan) or the current frequency band (range scan). The small
-    // font advances 7 px per char and the frequency starts at x=43, so the
-    // tag is capped at 5 characters.
-    {
-        char ctx[8];
-        ctx[0] = '\0';
-        if (scanSource == SCAN_SRC_CHANNELS)
-        {
-            char name[16];
-            SETTINGS_FetchChannelName(name, scanChannel);
-            if (name[0] == '\0')
-            {
-                snprintf(ctx, sizeof(ctx), "CH%u", (unsigned)scanChannel);
-                ctx[5] = '\0';
-            }
-            else
-                snprintf(ctx, sizeof(ctx), "%.5s", name);
-        }
-        else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
-        {
-            snprintf(ctx, sizeof(ctx), "%.5s", scanBands[scanBandIndex].name);
-        }
-        else
-        {
-            static const char *bandNames[7] = {"50M", "108M", "137M", "174M", "350M", "400M", "470M"};
-            FREQUENCY_Band_t band = FREQUENCY_GetBand(currentFreq);
-            if (band != BAND_NONE)
-                snprintf(ctx, sizeof(ctx), "%s", bandNames[band]);
-        }
-        if (ctx[0] != '\0')
-            UI_PrintStringSmallNormal(ctx, 0, 0, 0);
-    }
 
     sprintf(String, "%3s", gModulationStr[settings.modulationType]);
     GUI_DisplaySmallest(String, 116, 1, false, true);
@@ -1921,6 +1904,8 @@ static void DrawRssiTriggerLevel(const uint8_t *topY)
     {
         if (SpectrumColumnAtOrAboveY(topY, x, y))
             continue;
+        if (y <= 4 && x >= 41 && x <= 114)
+            continue; // frequency text (rows 0-4, x 43..112)
         if (y <= 12 && (x < scanStepTextWidth + 2 || x >= 128 - bwTextWidth - 2))
             continue;
         if (gFrameBuffer[y / 8][x] & (1 << (y % 8)))

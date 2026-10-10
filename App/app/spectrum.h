@@ -42,7 +42,7 @@
 #include <stdint.h>
 #include <string.h>
 
-static const uint8_t DrawingEndY  = 40;
+static const uint8_t DrawingEndY  = 47;  // Bottom of the drawing area (bottom text row is y=49)
 static const uint8_t DrawingTopY  =  8;  // Reserve top 8px for frequency display (gFrameBuffer[0])
 
 static const uint8_t U8RssiMap[] = {
