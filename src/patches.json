@@ -108,6 +108,102 @@
       "orig_ascii": "NOZONE",
       "new_ascii": "      ",
       "reason": "remove NOZONE label from main menu (blank with spaces, same length; display label in format-string cluster)"
+    },
+    {
+      "addr": "0x0801B3E1",
+      "orig_ascii": "YOU WIN",
+      "new_ascii": "       ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): games: YOU WIN result string"
+    },
+    {
+      "addr": "0x0801B3E9",
+      "orig_ascii": "YOU LOSE",
+      "new_ascii": "        ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): games: YOU LOSE result string"
+    },
+    {
+      "addr": "0x0801B3F2",
+      "orig_ascii": "DRAW",
+      "new_ascii": "    ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): games: DRAW result string"
+    },
+    {
+      "addr": "0x0801B41E",
+      "orig_ascii": "CQ DE ",
+      "new_ascii": "      ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): morse: CQ call string"
+    },
+    {
+      "addr": "0x0801B425",
+      "orig_ascii": "MORSE",
+      "new_ascii": "     ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): morse: feature label"
+    },
+    {
+      "addr": "0x0801C075",
+      "orig_ascii": "CWBL",
+      "new_ascii": "    ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): morse: CW backlight menu label"
+    },
+    {
+      "addr": "0x0801C07D",
+      "orig_ascii": "CWSPD",
+      "new_ascii": "     ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): morse: CW speed menu label"
+    },
+    {
+      "addr": "0x0801BFAD",
+      "orig_ascii": "ROGER",
+      "new_ascii": "     ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): roger beep menu label"
+    },
+    {
+      "addr": "0x0801BFB4",
+      "orig_ascii": "!VOX",
+      "new_ascii": "    ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): VOX menu label"
+    },
+    {
+      "addr": "0x0801B6F6",
+      "orig_ascii": "+WFM",
+      "new_ascii": "    ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): FM: band-list entry"
+    },
+    {
+      "addr": "0x0801B6FB",
+      "orig_ascii": "UP CODE",
+      "new_ascii": "       ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): signaling: UP CODE"
+    },
+    {
+      "addr": "0x0801B703",
+      "orig_ascii": "DOWN CODE",
+      "new_ascii": "         ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): signaling: DOWN CODE"
+    },
+    {
+      "addr": "0x0801B70D",
+      "orig_ascii": "UP+DOWN",
+      "new_ascii": "       ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): signaling: UP+DOWN"
+    },
+    {
+      "addr": "0x0801B715",
+      "orig_ascii": "CODE",
+      "new_ascii": "    ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): signaling: standalone CODE"
+    },
+    {
+      "addr": "0x0801B71A",
+      "orig_ascii": "APOLLO",
+      "new_ascii": "      ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): signaling: APOLLO tone"
+    },
+    {
+      "addr": "0x0801B721",
+      "orig_ascii": "QUINDAR",
+      "new_ascii": "       ",
+      "reason": "label-blank (menu hygiene, frees 0 bytes): signaling: QUINDAR tone"
     }
   ]
 }
