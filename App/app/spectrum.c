@@ -78,11 +78,14 @@ static uint32_t SpectrumRangeStart = FMIN;
 static uint32_t SpectrumRangeStop = FMIN;
 
 /////////////////////////////Parameters://///////////////////////////
-#define CH_SCAN_FAST_DELAY_US    700    // FAST scan: RSSI settle per step; the
-                                        // sweep runs continuously (no peak
-                                        // confirmation stall) => >800 ch/s
-#define CH_SCAN_SLOW_DELAY_US   1500
-static uint16_t DelayRssi = 1500;     
+// KA52M-style fixed-cadence sweep: the scan advances at a fixed dwell and
+// hits are confirmed by the 3-strike debounce (Measure), never by stalling.
+// 5 speed steps as CH/s dwell targets; default 200 CH/s (index 1).
+static const uint16_t ScanSpeedDwellUs[] = {10000, 5000, 2500, 1667, 1250};
+static const char *ScanSpeedLabels[] = {"100 CH/S", "200 CH/S", "400 CH/S", "600 CH/S", "800 CH/S"};
+#define SCAN_SPEED_COUNT   5
+#define SCAN_SPEED_DEFAULT 1
+static uint16_t DelayRssi = 5000;
 static uint16_t SpectrumDelay = 0;    
 static uint16_t MaxListenTime = 0;    
 static uint32_t RangeStart = FMIN; 
@@ -136,7 +139,17 @@ static const int osdPopupTimes[] = {0, 500, 1000, 3000, 5000, 10000};
     static bool benchLapDone = false;
 #endif
 
-bool FastSpeed = false;
+static uint8_t ScanSpeedIdx = SCAN_SPEED_DEFAULT;
+static void SetScanSpeed(uint8_t idx) {
+    if (idx >= SCAN_SPEED_COUNT) idx = SCAN_SPEED_DEFAULT;
+    ScanSpeedIdx = idx;
+    DelayRssi = ScanSpeedDwellUs[idx];
+}
+// STEP index clamp: STEP_N_ELEM == 24 entries in scanStepValues/jumpSizes.
+// A corrupt (0xFF) index must never reach the tables (OOB step -> div-zero).
+static uint8_t ClampedScanStepIdx(uint8_t idx) {
+    return (idx < STEP_N_ELEM) ? idx : STEP_500kHz;
+}
 
 static void ScanAgcHold(void);
 static void ScanAgcRelease(void);
@@ -546,7 +559,7 @@ uint16_t TxChNum = 0;
 
 static uint8_t LoadActiveScanFrequencies(void)
 {
-    static uint8_t scanlist = 0;
+    uint8_t scanlist = 0;
     char str[32];
     if (Spectrum_state == SCAN_RANGE_MODE) { 
         sprintf(str, "RANGE"); 
@@ -556,6 +569,7 @@ static uint8_t LoadActiveScanFrequencies(void)
     }
     else if (Spectrum_state == CHANNEL_MODE) { 
         scanChannelsCount = 0;
+        validChannelsCount = 0;
         ChannelAttributes_t cache;
         for (uint16_t ch = MR_CHANNEL_FIRST; ch < MAX_SCAN_CHANNELS; ch++) {
             uint32_t frequency;
@@ -821,15 +835,14 @@ static void ResetInterrupts()
 }
 
 // scan step in 0.01khz
-static uint32_t GetScanStep() { return scanStepValues[settings.scanStepIndex]; }
+static uint32_t GetScanStep() { return scanStepValues[ClampedScanStepIdx(settings.scanStepIndex)]; }
 
-static uint16_t GetStepsCount() 
-{ 
+static uint16_t GetStepsCount()
+{
   if (Spectrum_state==CHANNEL_MODE)    { return scanChannelsCount; }
-  if (Spectrum_state==SCAN_RANGE_MODE) { return (SpectrumRangeStop - SpectrumRangeStart) / scanInfo.scanStep;}
-  if (Spectrum_state==SCAN_BAND_MODE)  { return (SpectrumRangeStop - SpectrumRangeStart) / scanInfo.scanStep;}
-  
-  return 128 >> settings.stepsCount;
+  if (scanInfo.scanStep == 0) return 1;             // corrupt step -> safe single step
+  if (SpectrumRangeStop <= SpectrumRangeStart) return 1;
+  return (SpectrumRangeStop - SpectrumRangeStart) / scanInfo.scanStep;
 }
 
 static uint16_t GetRandomChannel(uint16_t maxChannels) {
@@ -1492,6 +1505,7 @@ static bool InitScan() {
     bool scanInitializedSuccessfully = false;
     switch (Spectrum_state) {
         case SCAN_BAND_MODE:
+            if (nextBandToScanIndex >= bandCount) nextBandToScanIndex = 0;
             uint8_t checkedBandCount = 0;
             while (checkedBandCount < bandCount) { 
                 if (settings.bandEnabled[nextBandToScanIndex]) {
@@ -1504,12 +1518,13 @@ static bool InitScan() {
                         for (uint8_t bi = 0; bi < 128; bi++) rssiHistory[bi] = 0;
                     }
                     scanInfo.f = BParams[bl].Startfrequency;
-                    scanInfo.scanStep = scanStepValues[BParams[bl].scanStep];
-                    settings.scanStepIndex = BParams[bl].scanStep; 
+                    uint8_t bs = ClampedScanStepIdx(BParams[bl].scanStep);
+                    scanInfo.scanStep = scanStepValues[bs];
+                    settings.scanStepIndex = bs;
                     if(BParams[bl].Startfrequency>0) SpectrumRangeStart = BParams[bl].Startfrequency;
                     if(BParams[bl].Stopfrequency>0)  SpectrumRangeStop = BParams[bl].Stopfrequency;
                     if (!gForceModulation) settings.modulationType = BParams[bl].modulationType;
-                    nextBandToScanIndex = (nextBandToScanIndex + 1) % bandCount;
+                    if (bandCount) nextBandToScanIndex = (nextBandToScanIndex + 1) % bandCount;
                     scanInitializedSuccessfully = true;
                     break;
                 }
@@ -1616,7 +1631,7 @@ static void Measure() {
     // to noise constantly. Strikes 2-3 need only over-floor, so steady
     // carriers confirm while noise spikes die at strike 1-2.
     const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-    if (!FastSpeed && !gIsPeak && rssi >= thrRssi && rssi > 0 &&
+    if (!gIsPeak && rssi >= thrRssi && rssi > 0 &&
         (overCount > 0 || rssi > previousRssi + 6)) {
         SYSTEM_DelayMs(10);
         const uint16_t rssi2 = scanInfo.rssi = GetRssi();
@@ -1637,6 +1652,8 @@ static void Measure() {
     else if (rssi < previousRssi) previousRssi = rssi;
 
     uint16_t count = GetStepsCount();
+    if (count == 0) return; // corrupt range/step: 128/count below would
+                            // hard-fault the scan loop (freeze)
     uint16_t i = scanInfo.i;
     static uint8_t pixel;
     if (count > 128) {
@@ -1976,7 +1993,7 @@ static void DrawF(uint32_t f) {
     char prefix[9] = "";
 #ifdef ENABLE_BENCH
     char bench[10];
-    if(FastSpeed)
+    if (ScanSpeedIdx == SCAN_SPEED_COUNT - 1)
             snprintf(bench, sizeof(bench), "F%u", benchRatePerSec);
     else    snprintf(bench, sizeof(bench), "%u", benchRatePerSec);
     GUI_DisplaySmallest(bench, 40, Bottom_print, false, true);
@@ -2091,7 +2108,7 @@ static void NextScanStep() {
         StartF = SpectrumRangeStart;
         scanInfo.f = StartF;
     } else {
-            scanInfo.f += jumpSizes[settings.scanStepIndex];
+            scanInfo.f += jumpSizes[ClampedScanStepIdx(settings.scanStepIndex)];
             if (scanInfo.f >= SpectrumRangeStop) {
                 StartF += scanInfo.scanStep;
                 scanInfo.f = StartF;
@@ -2183,11 +2200,11 @@ static void HandleKeyBandList(uint8_t key) {
                 if (bandListSelectedIndex < bandListScrollOffset)
                         bandListScrollOffset = bandListSelectedIndex;
                 } else {
-                    bandListSelectedIndex = bandCount - 1;
+                    bandListSelectedIndex = bandCount ? bandCount - 1 : 0;
                 }
                 break;
             case KEY_DOWN:
-                if (bandListSelectedIndex < bandCount - 1) {
+                if (bandCount && bandListSelectedIndex < bandCount - 1) {
                     bandListSelectedIndex++;
                     if (bandListSelectedIndex >= bandListScrollOffset + MAX_VISIBLE_LINES)
                         bandListScrollOffset = bandListSelectedIndex - MAX_VISIBLE_LINES + 1;
@@ -2541,9 +2558,10 @@ static void HandleKeySpectrum(uint8_t key) {
                 char bwText[32];
                 sprintf(bwText, "BW: %s", bwNames[settings.listenBw]);
                 ShowOSDPopup(bwText); */
-                FastSpeed = !FastSpeed;
-                DelayRssi = (FastSpeed)?CH_SCAN_FAST_DELAY_US:CH_SCAN_SLOW_DELAY_US;
-                ShowOSDPopup(FastSpeed ? "FAST 800 CH/S" : "SLOWER SCAN");
+                SetScanSpeed((uint8_t)(ScanSpeedIdx + 1) % SCAN_SPEED_COUNT);
+                char spdText[16];
+                sprintf(spdText, "%s", ScanSpeedLabels[ScanSpeedIdx]);
+                ShowOSDPopup(spdText);
             }
             break;
         case KEY_9: {
@@ -2618,7 +2636,7 @@ static void HandleKeySpectrum(uint8_t key) {
                                 bandListScrollOffset = bandListSelectedIndex;
                             }
                         } else {
-                            bandListSelectedIndex = bandCount - 1;
+                            bandListSelectedIndex = bandCount ? bandCount - 1 : 0;
                             bandListScrollOffset = (bandCount > MAX_VISIBLE_LINES) ? bandCount - MAX_VISIBLE_LINES : 0;
                         }
 
@@ -2677,7 +2695,7 @@ static void HandleKeySpectrum(uint8_t key) {
                 switch (Spectrum_state) {
                     case SCAN_BAND_MODE:
                         // Move downward while handling the scroll offset
-                        if (bandListSelectedIndex < bandCount - 1) {
+                        if (bandCount && bandListSelectedIndex < bandCount - 1) {
                             bandListSelectedIndex++;
                             if (bandListSelectedIndex >= bandListScrollOffset + MAX_VISIBLE_LINES) {
                                 bandListScrollOffset = bandListSelectedIndex - MAX_VISIBLE_LINES + 1;
@@ -3572,8 +3590,7 @@ void APP_RunSatcomSpectrum(void) {
     const uint32_t savedRStop    = RangeStop;
     const uint8_t  savedBw       = (uint8_t)settings.bw;
     const uint8_t  savedListenBw = (uint8_t)settings.listenBw;
-    const bool     savedFast     = FastSpeed;
-    const uint16_t savedDelay    = DelayRssi;
+    const uint8_t  savedSpeed    = ScanSpeedIdx;
     SpectrumRangeStart = 24000000u;   // 240 MHz (10 Hz units)
     SpectrumRangeStop  = 27000000u;   // 270 MHz
     RangeStart         = 24000000u;   // InitScan copies these into the scan
@@ -3581,8 +3598,7 @@ void APP_RunSatcomSpectrum(void) {
     settings.bw        = BK4819_FILTER_BW_WIDE;
     settings.listenBw  = BK4819_FILTER_BW_WIDE;
     gSetting_satcom_afc = 1;          // force AFC on via RADIO_SetModulation
-    FastSpeed          = false;
-    DelayRssi          = CH_SCAN_SLOW_DELAY_US;
+    SetScanSpeed(SCAN_SPEED_DEFAULT); // KA52M default cadence
     Spectrum_state     = SCAN_RANGE_MODE;
     gEeprom.CURRENT_STATE = 2;
     APP_RunSpectrum();                // blocks until the user exits the scan
@@ -3594,8 +3610,7 @@ void APP_RunSatcomSpectrum(void) {
     RangeStop          = savedRStop;
     settings.bw        = savedBw;
     settings.listenBw  = savedListenBw;
-    FastSpeed          = savedFast;
-    DelayRssi          = savedDelay;
+    SetScanSpeed(savedSpeed);
 }
 
 void APP_RunSpectrum(void) {    
@@ -3755,7 +3770,7 @@ typedef struct {
     bool Backlight_On;
     bool SoundBoost;  
     bool gMonitorScan;
-    bool FastSpeed;
+    uint8_t ScanSpeedIdx; // 0..4 channel-scan speed index (was bool FastSpeed; same offset/size)
     uint8_t reserved; // kept so FmSoftGate stays at its previous EEPROM offset
     uint8_t FmSoftGate;
 } SettingsEEPROM;
@@ -3782,11 +3797,13 @@ void LoadSettings()
     // Default floor is -88 dBm (stored 32); migrate the old -115 dBm default
     // (stored 5) once so units in the field pick up the new default.
     settings.rssiTriggerLevelUp = (eepromData.Trigger == 5) ? 32 : eepromData.Trigger;
-    settings.listenBw = eepromData.listenBw;
+    if (settings.rssiTriggerLevelUp > 80) settings.rssiTriggerLevelUp = 32;
+    settings.listenBw = (eepromData.listenBw <= BK4819_FILTER_BW_AM) ? eepromData.listenBw : BK4819_FILTER_BW_WIDE;
     BK4819_SetFilterBandwidth(settings.listenBw, false);
-    if (eepromData.RangeStart >= FMIN) RangeStart = eepromData.RangeStart;
-    if (eepromData.RangeStop >= FMIN)  RangeStop = eepromData.RangeStop;
-    settings.scanStepIndex = eepromData.scanStepIndex;
+    RangeStart = (eepromData.RangeStart >= FMIN && eepromData.RangeStart <= FMAX) ? eepromData.RangeStart : FMIN;
+    RangeStop  = (eepromData.RangeStop  >= FMIN && eepromData.RangeStop  <= FMAX) ? eepromData.RangeStop  : 11000000u;
+    if (RangeStop <= RangeStart) { RangeStart = FMIN; RangeStop = 11000000u; }
+    settings.scanStepIndex = ClampedScanStepIdx(eepromData.scanStepIndex);
    
     for (int i = 0; i < MAX_BANDS; i++) {
       settings.bandEnabled[i] = (eepromData.bandListFlags & ((uint64_t)1 << i)) != 0;
@@ -3802,16 +3819,15 @@ void LoadSettings()
     validScanListCount = 0;
     ShowLines = 3;
     SpectrumView = 3;
-    DelayRssi = (FastSpeed)?CH_SCAN_FAST_DELAY_US:CH_SCAN_SLOW_DELAY_US;
     SpectrumDelay = eepromData.SpectrumDelay;
-    IndexMaxLT = eepromData.IndexMaxLT;
+    IndexMaxLT = (eepromData.IndexMaxLT <= 9) ? eepromData.IndexMaxLT : 0;
     MaxListenTime = listenSteps[IndexMaxLT];
-    IndexPS = eepromData.IndexPS;
+    IndexPS = (eepromData.IndexPS <= 5) ? eepromData.IndexPS : 0;
     SpectrumSleepMs = PS_Steps[IndexPS];
     Noislvl_OFF = NoisLvl;   // hard-coded: hold the peak monitor as long as possible
     Noislvl_ON  = Noislvl_OFF - NoiseHysteresis; 
     UOO_trigger = eepromData.UOO_trigger;
-    osdPopupIndex = eepromData.osdPopupIndex;
+    osdPopupIndex = (eepromData.osdPopupIndex <= 5) ? eepromData.osdPopupIndex : 1;
     osdPopupSetting = osdPopupTimes[osdPopupIndex];
     Backlight_On = eepromData.Backlight_On;
     if (gEeprom.CURRENT_STATE == 4) Spectrum_state = eepromData.Spectrum_state;    
@@ -3819,7 +3835,7 @@ void LoadSettings()
     gMonitorScan = eepromData.gMonitorScan;   
     TxChannel = eepromData.TxChannel;   
     gSetting_set_audio_am = eepromData.gSetting_set_audio_am;
-    FastSpeed = eepromData.FastSpeed;
+    SetScanSpeed(eepromData.ScanSpeedIdx);
     // FM soft gate is ON by default now: migrate old EEPROMs once (marker in
     // the reserved byte); afterwards the stored on/off is honoured.
     if (eepromData.reserved != 0x5A) {
@@ -3874,7 +3890,7 @@ static void SaveSettings()
     eepromData.gMonitorScan = gMonitorScan;
     eepromData.TxChannel = TxChannel;
     eepromData.gSetting_set_audio_am = gSetting_set_audio_am;
-    eepromData.FastSpeed = FastSpeed;
+    eepromData.ScanSpeedIdx = ScanSpeedIdx;
     eepromData.FmSoftGate = FmSoftGate ? 1 : 0;
     eepromData.reserved = 0x5A; // migration marker: FM soft gate default already applied
   
@@ -3955,7 +3971,7 @@ void ClearSettings()
     SpectrumView = 3;
 
 
-    DelayRssi = CH_SCAN_SLOW_DELAY_US;
+    SetScanSpeed(SCAN_SPEED_DEFAULT); // 200 CH/s default
     SpectrumDelay = 0;
     MaxListenTime = 0;
     IndexMaxLT = 0;
@@ -3970,7 +3986,6 @@ void ClearSettings()
     SoundBoost = 0;
     gMonitorScan = false;
     TxChannel = 0;
-    FastSpeed = 0;
     FmSoftGate = true; // soft gate is the default now
     settings.bandEnabled[0] = 1;
     gSetting_set_audio_am = 3; // DEEP default
