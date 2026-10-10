@@ -93,27 +93,15 @@ static uint32_t RangeStop = 11000000;
 static uint16_t SpectrumSleepMs = 0;  
 static uint8_t  Noislvl_OFF = NoisLvl;
 static uint8_t  Noislvl_ON = 48 - 13;
-// KA52M clone state: cross-visit candidate persistence (nested 2x confirm),
-// GLITCH threshold (0 = gate disabled) and NOISE HYST (tab defaults 15/13).
-// KA52M FUN_080135f2 per-step floor, mirrored per sweep bin (scanInfo.i & 127):
-// raw REG_0x67 units, 0 = unvisited. Update rule is the vendor's verbatim
-// (adopt-on-0, instant drop when the visit reads below, else (f*7+c)/8
-// slow rise). Deliberately NEVER bulk-reset: the instant-drop makes stale
-// entries self-heal within a sweep or two, and a reset-on-wrap would replay
-// the V0.0.11 deafness (every sweep becomes a "first sweep" that only adopts).
-// The relative assist (visit > bin floor + margin) only ever ADDS candidates
-// alongside the absolute dBm trigger, so V0.0.10 behavior cannot regress.
-// Margin 10 raw (= 5 dB) is the vendor's own stability window (135f2 gate:
-// re-read must satisfy re-read >= current - 10).
-#define SCAN_REL_MARGIN_RAW 10
-#define SCAN_FLOOR_BINS 128
-static uint16_t scanFloorBin[SCAN_FLOOR_BINS];
-// Per-frequency confirm slots: the single scanVisitCandidate thrashed in
-// crowded bands (every step a different candidate, never a repeat). A
-// candidate frequency must repeat in this table to open.
-#define SCAN_PERSIST_SLOTS 8
-static uint32_t scanPersistF[SCAN_PERSIST_SLOTS];
-static uint8_t scanPersistN[SCAN_PERSIST_SLOTS];
+// KA52M DynSQL model (vendor 5.9.w, FUN_080135f2): ONE global background
+// baseline in raw REG_0x67 units. Vendor rule: adopt-on-0 while scanning,
+// else IIR (baseline*7 + rssi)/8; while listening it only follows downward.
+// Open gate: rssi > baseline + DynSQL, then a 10 ms re-read accepted when it
+// is within 10 raw units (5 dB) below the first read (vendor stability
+// window). DynSQL 50 = OFF (manual: "DynSQL (default: 5, 50 = off)") and
+// then falls back to the UOO delta. There is NO absolute dBm gate in the
+// vendor engine; the old dBm floor made -140 dBm airband carriers unreachable.
+static uint16_t scanFloor = 0;
 static uint8_t  GlitchThr = 15;
 static uint8_t  NoiseHyst = 13;
 static uint16_t osdPopupSetting = 500;      
@@ -355,7 +343,7 @@ static uint32_t         MonitorFreqs[MONITOR_SIZE];
 SpectrumSettings settings = {stepsCount: STEPS_128,
                              scanStepIndex: STEP_500kHz,
                              frequencyChangeStep: 80000,
-                             rssiTriggerLevelUp: 32,   // -88 dBm default floor
+                             rssiTriggerLevelUp: 10,   // KA52M DynSQL default (D10)
                              bw: BK4819_FILTER_BW_WIDE,
                              listenBw: BK4819_FILTER_BW_WIDE,
                              modulationType: false,
@@ -1596,9 +1584,8 @@ static void ResetModifiers() {
 static void RelaunchScan() {
     InitScan();
     //ToggleRX(false);
-    memset(scanPersistF, 0, sizeof(scanPersistF)); // user-initiated restart:
-    memset(scanPersistN, 0, sizeof(scanPersistN)); // drop pending confirms
-    // (bin floors are NOT reset: instant-drop self-heals them in a sweep)
+    // (baseline is a single global value and self-heals via the IIR; it is
+    // deliberately NOT reset here - a bulk reset would replay V0.0.11.)
     scanInfo.rssiMin = RSSI_MAX_VALUE;
     gIsPeak = false;
     ScanAgcHold(); // sweep restarts: pin gain for comparable steps
@@ -1644,85 +1631,33 @@ static void UpdateScanInfo() {
 }
 
 static void Measure() {
-    static int16_t previousRssi = 0;
-    static bool isFirst = true;
-    // Nested confirm (KA52M FUN_080135f2 outer + FUN_08006404 inner),
-    // V0.0.13: per-bin floor + per-frequency persistence.
-    // One Measure call = one sweep visit of this frequency. A visit reads
-    // r0; it is over-gate when EITHER the absolute dBm trigger (user line,
-    // V0.0.10 behavior, unchanged) OR the relative assist (r0 > this bin's
-    // tracked floor + SCAN_REL_MARGIN_RAW) fires. Two same-visit re-reads
-    // (10 ms apart, each over either gate) yield a candidate; the candidate
-    // frequency must repeat in scanPersistF before the scan opens on it
-    // (crowded-band thrash fix). The bin floor is fed from r0 AFTER gate
-    // evaluation, vendor rule verbatim.
+    // KA52M DynSQL per-visit model: read once against the tracked baseline,
+    // then one 10 ms re-read, accepted when stable within 10 raw units (the
+    // vendor's window: re-read must satisfy re-read >= current - 10).
+    // No absolute dBm gate: the gate is always relative to the background.
     uint16_t rssi = scanInfo.rssi = GetRssi();
     UpdateScanInfo();
     if (scanInfo.f % 1300000 == 0 || IsBlacklisted(scanInfo.f)) rssi = scanInfo.rssi = 0;
-    const uint16_t bin = (uint16_t)(scanInfo.i & (SCAN_FLOOR_BINS - 1));
-    const uint16_t floor = scanFloorBin[bin];
-    if (isFirst) {
-        previousRssi = rssi;
-        gIsPeak      = false;
-        isFirst      = false;
-        memset(scanPersistF, 0, sizeof(scanPersistF));
-        memset(scanPersistN, 0, sizeof(scanPersistN));
-    }
-    const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-    const bool absOver = (!gIsPeak && rssi >= thrRssi && rssi > 0);
-    const bool relOver = (!gIsPeak && rssi > 0 && floor != 0 && rssi > floor + SCAN_REL_MARGIN_RAW);
-    if (absOver || relOver) {
+    const uint16_t dynSql = (settings.rssiTriggerLevelUp == 50)
+                            ? UOO_trigger
+                            : (uint16_t)settings.rssiTriggerLevelUp;
+    if (!gIsPeak && rssi > 0 && scanFloor != 0 && rssi > scanFloor + dynSql) {
         SYSTEM_DelayMs(10);
         const uint16_t rssi2 = GetRssi();
-        const bool over2 = (rssi2 >= thrRssi) ||
-            (floor != 0 && rssi2 > floor + SCAN_REL_MARGIN_RAW);
-        if (!gIsPeak && rssi2 > 0 && over2) {
-            SYSTEM_DelayMs(10);
-            const uint16_t rssi3 = scanInfo.rssi = GetRssi();
-            const bool over3 = (rssi3 >= thrRssi) ||
-                (floor != 0 && rssi3 > floor + SCAN_REL_MARGIN_RAW);
-            if (!gIsPeak && rssi3 > 0 && over3) {
-                uint8_t slot = SCAN_PERSIST_SLOTS;
-                for (uint8_t s = 0; s < SCAN_PERSIST_SLOTS; s++) {
-                    if (scanPersistF[s] == scanInfo.f) { slot = s; break; }
-                    if (slot == SCAN_PERSIST_SLOTS && scanPersistF[s] == 0) slot = s;
-                }
-                if (slot < SCAN_PERSIST_SLOTS && scanPersistF[slot] == scanInfo.f) {
-                    if (++scanPersistN[slot] >= 2) {
-                        peak.f = scanInfo.f;
-                        peak.i = scanInfo.i;
-                        gIsPeak = true;
-                        UpdateNoiseOff();
-                        scanPersistF[slot] = 0;
-                        scanPersistN[slot] = 0;
-                    }
-                } else if (slot < SCAN_PERSIST_SLOTS) {
-                    scanPersistF[slot] = scanInfo.f;
-                    scanPersistN[slot] = 1;
-                }
-            }
+        if (!gIsPeak && rssi2 > 0 && (int16_t)(rssi2 + 10) >= (int16_t)rssi) {
+            scanInfo.rssi = rssi2;
+            peak.f = scanInfo.f;
+            peak.i = scanInfo.i;
+            gIsPeak = true;
+            UpdateNoiseOff();
         }
     }
-    else if (rssi < thrRssi) {
-        // Below both gates: a pending confirm of THIS frequency is gone.
-        // (Other frequencies' slots are untouched: they are the normal
-        // case between the two visits of a candidate.)
-        const uint16_t relGate = (floor != 0) ? (uint16_t)(floor + SCAN_REL_MARGIN_RAW) : thrRssi;
-        if (rssi < relGate) {
-            for (uint8_t s = 0; s < SCAN_PERSIST_SLOTS; s++) {
-                if (scanPersistF[s] == scanInfo.f) {
-                    scanPersistF[s] = 0;
-                    scanPersistN[s] = 0;
-                }
-            }
-        }
+    // Baseline rule (vendor L735-746): adopt-on-0, else IIR (f*7+c)/8.
+    // The downward follow while listening lives in UpdateListening().
+    if (rssi > 0) {
+        if (scanFloor == 0) scanFloor = rssi;
+        else scanFloor = (uint16_t)((scanFloor * 7u + rssi) / 8u);
     }
-    // Vendor floor rule, fed from this visit's first read AFTER the gate.
-    if (scanFloorBin[bin] == 0) scanFloorBin[bin] = rssi;
-    else if (rssi < scanFloorBin[bin]) scanFloorBin[bin] = rssi;
-    else scanFloorBin[bin] = (uint16_t)((scanFloorBin[bin] * 7u + rssi) / 8u);
-    if (!gIsPeak || !isListening) previousRssi = rssi;
-    else if (rssi < previousRssi) previousRssi = rssi;
 
     uint16_t count = GetStepsCount();
     if (count == 0) return; // corrupt range/step: 128/count below would
@@ -1949,7 +1884,8 @@ static void DrawStatus() {
         case 0:
           len = sprintf(&String[pos],"");
           pos += len;
-          len = sprintf(&String[pos],"DS%ddBm ", settings.rssiTriggerLevelUp - 120);
+          if (settings.rssiTriggerLevelUp == 50) len = sprintf(&String[pos],"DYN ");
+          else len = sprintf(&String[pos],"D%d ", settings.rssiTriggerLevelUp);
           pos += len;
         break;
 
@@ -2231,8 +2167,10 @@ void NextAppMode(void) {
 
 
 static void SetTrigger50(){
+    // KA52M DynSQL: shown as D<value>, 50 = off (vendor in-image strings).
     char triggerText[32];
-    sprintf(triggerText, "SQL %ddBm", settings.rssiTriggerLevelUp - 120);
+    if (settings.rssiTriggerLevelUp == 50) sprintf(triggerText, "DSQL: OFF");
+    else sprintf(triggerText, "DSQL: %d", settings.rssiTriggerLevelUp);
     ShowOSDPopup(triggerText);
     Skip();
 }
@@ -2639,14 +2577,23 @@ static void HandleKeySpectrum(uint8_t key) {
         }
         case KEY_STAR: {
             if (historyListActive) {break;}
-            // -dBm floor: 2 dB steps, stored as dBm + 120 (0..80 = -120..-40).
-            if (settings.rssiTriggerLevelUp <= 78) settings.rssiTriggerLevelUp += 2;
+            // KA52M DynSQL: 1-unit steps up to 20, then 5; 50 = off, wraps.
+            const uint16_t step = (settings.rssiTriggerLevelUp >= 20) ? 5 : 1;
+            if (settings.rssiTriggerLevelUp >= 50) settings.rssiTriggerLevelUp = 0;
+            else settings.rssiTriggerLevelUp =
+                     (uint16_t)((settings.rssiTriggerLevelUp + step > 50) ? 50
+                                                                         : settings.rssiTriggerLevelUp + step);
             SPECTRUM_PAUSED = true;
             SetTrigger50();
             break;
         }
         case KEY_F: {
-            if (settings.rssiTriggerLevelUp >= 2) settings.rssiTriggerLevelUp -= 2;
+            // KA52M DynSQL: mirror of STAR (50 -> 45 -> ... -> 0 -> 50).
+            const uint16_t step = (settings.rssiTriggerLevelUp <= 20) ? 1 : 5;
+            if (settings.rssiTriggerLevelUp <= 0) settings.rssiTriggerLevelUp = 50;
+            else settings.rssiTriggerLevelUp =
+                     (uint16_t)((settings.rssiTriggerLevelUp < step) ? 0
+                                                                     : settings.rssiTriggerLevelUp - step);
             SPECTRUM_PAUSED = true;
             SetTrigger50();
             break;
@@ -3234,11 +3181,17 @@ static void RenderSpectrumGraph(void) {
     UpdateDBMaxAuto();      // original SONIC dynamic dB window (slew-limited)
     // Threshold line (dashed): same scale, moves 1:1 with the setting.
     {
-        const uint16_t thr = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-        const uint8_t hl = Rssi2PX(thr, 0, H);
-        const uint8_t ly = (uint8_t)(Y_BASE - hl);
-        for (uint8_t x = 0; x < 128; x += 2)
-            PutPixel(x, ly, true);
+        // Vendor capture line: baseline + DynSQL (relative, not dBm).
+        const uint16_t dynSql = (settings.rssiTriggerLevelUp == 50)
+                                ? UOO_trigger
+                                : (uint16_t)settings.rssiTriggerLevelUp;
+        if (scanFloor != 0) {
+            const uint16_t thr = (uint16_t)(scanFloor + dynSql);
+            const uint8_t hl = Rssi2PX(thr, 0, H);
+            const uint8_t ly = (uint8_t)(Y_BASE - hl);
+            for (uint8_t x = 0; x < 128; x += 2)
+                PutPixel(x, ly, true);
+        }
     }
     for (uint8_t x = 0; x < 128; x++) {
         if (!rssiHistory[x]) continue;
@@ -3447,11 +3400,20 @@ static void UpdateListening(void) {
     
     scanInfo.rssi = GetRssi();
 
+    // KA52M baseline: while listening it only follows the level downward.
+    if (isListening && scanInfo.rssi > 0 && scanInfo.rssi < scanFloor)
+        scanFloor = scanInfo.rssi;
+
     // Auto-release the listen when the carrier goes away (see LISTEN_* above).
     if (isListening && !SpectrumMonitor) {
         if (scanInfo.rssi > listenPeakRssi) listenPeakRssi = scanInfo.rssi;
-        const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
-        bool lowLevel = (scanInfo.rssi > 0 && scanInfo.rssi < thrRssi);
+        // Close when the signal falls back to the background (vendor:
+        // baseline + DynSQL), plus the existing peak-margin release.
+        const uint16_t dynSql = (settings.rssiTriggerLevelUp == 50)
+                                ? UOO_trigger
+                                : (uint16_t)settings.rssiTriggerLevelUp;
+        bool lowLevel = (scanInfo.rssi > 0 && scanFloor != 0
+                         && scanInfo.rssi < scanFloor + dynSql);
         if (listenPeakRssi > 0 &&
             (int16_t)scanInfo.rssi < (int16_t)(listenPeakRssi - LISTEN_RELEASE_MARGIN)) {
             lowLevel = true;
@@ -3932,10 +3894,11 @@ void LoadSettings()
     for (int i = 0; i < MR_CHANNELS_LIST; i++) {
       settings.scanListEnabled[i] = (eepromData.scanListFlags >> i) & 0x01;
     }
-    // Default floor is -88 dBm (stored 32); migrate the old -115 dBm default
-    // (stored 5) once so units in the field pick up the new default.
-    settings.rssiTriggerLevelUp = (eepromData.Trigger == 5) ? 32 : eepromData.Trigger;
-    if (settings.rssiTriggerLevelUp > 80) settings.rssiTriggerLevelUp = 32;
+    // KA52M DynSQL: 0..49 = relative jump threshold above the background
+    // baseline, 50 = off (manual default 5). Old dBm-era values (>50 or
+    // negative) migrate to the build default D10.
+    settings.rssiTriggerLevelUp = (eepromData.Trigger < 0 || eepromData.Trigger > 50)
+        ? 10 : (uint16_t)eepromData.Trigger;
     settings.listenBw = (eepromData.listenBw <= BK4819_FILTER_BW_AM) ? eepromData.listenBw : BK4819_FILTER_BW_WIDE;
     BK4819_SetFilterBandwidth(settings.listenBw, false);
     RangeStart = (eepromData.RangeStart >= FMIN && eepromData.RangeStart <= FMAX) ? eepromData.RangeStart : FMIN;
@@ -4117,7 +4080,7 @@ void ClearSettings()
 {
     for (int i = 1; i < MR_CHANNELS_LIST; i++) {settings.scanListEnabled[i] = 0;}
     settings.scanListEnabled[0] = 1;
-    settings.rssiTriggerLevelUp = 32;   // -88 dBm default floor
+    settings.rssiTriggerLevelUp = 10;   // KA52M DynSQL default (D10)
     settings.listenBw = 0;
     RangeStart = 44600000;
     RangeStop  = 44620000;
@@ -4137,7 +4100,7 @@ void ClearSettings()
     Noislvl_ON = (Noislvl_OFF > NoiseHyst) ? Noislvl_OFF - NoiseHyst : 0;
     GlitchThr = 15;
     NoiseHyst = 13;
-    UOO_trigger = 20; // KA52M REC TRIG default
+    UOO_trigger = 20; // DynSQL OFF fallback delta default
     osdPopupIndex = 1;
     osdPopupSetting = osdPopupTimes[osdPopupIndex];
     Spectrum_state = SCAN_RANGE_MODE; 
@@ -4513,7 +4476,7 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
             }
             break;
         case PARAM_RECORD_TRIGGER:
-            snprintf(row->left,  sizeof(row->left),  "Record Trig:");
+            snprintf(row->left,  sizeof(row->left),  "DynSQL Off:");
             snprintf(row->right, sizeof(row->right), "%d", UOO_trigger);
             break;
         case PARAM_AUTO_KEYLOCK:
