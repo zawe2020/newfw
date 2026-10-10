@@ -84,7 +84,7 @@ static uint32_t SpectrumRangeStop = FMIN;
 static const uint16_t ScanSpeedDwellUs[] = {10000, 5000, 2500, 1667, 1250};
 static const char *ScanSpeedLabels[] = {"100 CH/S", "200 CH/S", "400 CH/S", "600 CH/S", "800 CH/S"};
 #define SCAN_SPEED_COUNT   5
-#define SCAN_SPEED_DEFAULT 2
+#define SCAN_SPEED_DEFAULT 1
 static uint16_t DelayRssi = 5000;
 static uint16_t SpectrumDelay = 0;    
 static uint16_t MaxListenTime = 0;    
@@ -3719,7 +3719,7 @@ void APP_RunSatcomSpectrum(void) {
     settings.bw        = BK4819_FILTER_BW_WIDE;
     settings.listenBw  = BK4819_FILTER_BW_WIDE;
     gSetting_satcom_afc = 1;          // force AFC on via RADIO_SetModulation
-    SetScanSpeed(SCAN_SPEED_DEFAULT); // KA52M default cadence
+    SetScanSpeed(SCAN_SPEED_DEFAULT); // user default (200 CH/s)
     Spectrum_state     = SCAN_RANGE_MODE;
     gEeprom.CURRENT_STATE = 2;
     APP_RunSpectrum();                // blocks until the user exits the scan
