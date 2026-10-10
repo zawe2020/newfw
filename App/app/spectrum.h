@@ -218,6 +218,7 @@ typedef struct
 }  __attribute__((packed))  sLevelAttributes;
 
 void APP_RunSpectrum(void);
+void SPECTRUM_EnterFreqCentered(uint32_t f); // RANGE scan centered on f
 void APP_RunSpectrumMode(Mode mode); // 0=FREQ, 1=SCANLIST, 2=RANGE, 3=BAND
 void APP_RunSatcomSpectrum(void); // dedicated UHF SATCOM scan (240-270 MHz)
 sLevelAttributes GetSLevelAttributes(const int16_t rssi, const uint32_t frequency);

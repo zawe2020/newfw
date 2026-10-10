@@ -37,7 +37,7 @@
 // SECTION: Compile-time configuration
 // ============================================================
 #define MAX_VISIBLE_LINES 6
-#define NoisLvl 80
+#define NoisLvl 48 // KA52M NOISE LVL default (tab value; ExNoise field 0..127)
 #define NoiseHysteresis 15
           /////////////////////////DEBUG//////////////////////////
 //char str[64] = "";sprintf(str, "%d\r\n", Spectrum_state );LogUart(str);
@@ -92,7 +92,12 @@ static uint32_t RangeStart = FMIN;
 static uint32_t RangeStop = 11000000; 
 static uint16_t SpectrumSleepMs = 0;  
 static uint8_t  Noislvl_OFF = NoisLvl;
-static uint8_t  Noislvl_ON = NoisLvl - NoiseHysteresis;
+static uint8_t  Noislvl_ON = 48 - 13;
+// KA52M clone state: cross-visit candidate persistence (nested 2x confirm),
+// GLITCH threshold (0 = gate disabled) and NOISE HYST (tab defaults 15/13).
+static uint32_t scanVisitCandidate = 0;
+static uint8_t  GlitchThr = 15;
+static uint8_t  NoiseHyst = 13;
 static uint16_t osdPopupSetting = 500;      
 static uint16_t UOO_trigger = 15;
 static uint8_t  AUTO_KEYLOCK = AUTOLOCK_OFF;
@@ -120,7 +125,11 @@ static uint16_t stringCodeTimer = 0;
 #define PARAM_AUDIO_AM          14
 #define PARAM_MONITOR_SCAN      15
 #define PARAM_FM_SOFTGATE       16
-#define PARAM_RESET_DEFAULT     17
+#define PARAM_SCAN_SPEED        17 // 100/200/400/600/800 CH/S presets (default 200)
+#define PARAM_RSSI_DELAY        18 // KA52M RSSI DELAY: tune->measure dwell, ms
+#define PARAM_GLITCH            19 // KA52M GLITCH gate on the demod-fail indicator (0 = off)
+#define PARAM_NOISE_HYST        20 // KA52M NOISE HYST (session value, persisted below)
+#define PARAM_RESET_DEFAULT     21
 
 uint16_t GetMaxVisualRows(void) {return PARAM_RESET_DEFAULT+1;}
 
@@ -141,6 +150,8 @@ static const int osdPopupTimes[] = {0, 500, 1000, 3000, 5000, 10000};
 
 static uint8_t ScanSpeedIdx = SCAN_SPEED_DEFAULT;
 static void SetScanSpeed(uint8_t idx) {
+    // 0xFF = CUSTOM dwell (set via the RSSI DELAY param): keep DelayRssi.
+    if (idx == 0xFF) { ScanSpeedIdx = 0xFF; return; }
     if (idx >= SCAN_SPEED_COUNT) idx = SCAN_SPEED_DEFAULT;
     ScanSpeedIdx = idx;
     DelayRssi = ScanSpeedDwellUs[idx];
@@ -1567,6 +1578,7 @@ static void ResetModifiers() {
 static void RelaunchScan() {
     InitScan();
     //ToggleRX(false);
+    scanVisitCandidate = 0; // user-initiated restart: drop the pending candidate
     scanInfo.rssiMin = RSSI_MAX_VALUE;
     gIsPeak = false;
     ScanAgcHold(); // sweep restarts: pin gain for comparable steps
@@ -1584,7 +1596,10 @@ uint8_t  BK4819_GetExNoiseIndicator(void)
 
 static void UpdateNoiseOff(){
     if (!Noislvl_OFF) return;
-    if( BK4819_GetExNoiseIndicator() > Noislvl_OFF) {
+    // KA52M gates: demod-failure (ExNoise) over NOISE LVL, or the glitch
+    // indicator over GLITCH (0 = gate disabled).
+    if (BK4819_GetExNoiseIndicator() > Noislvl_OFF ||
+        (GlitchThr && BK4819_GetGlitchIndicator() > GlitchThr)) {
         gIsPeak = false;
         if (FmSoftGate && fmGateClosed == false && isListening &&
             settings.modulationType == MODULATION_FM) {
@@ -1611,9 +1626,15 @@ static void UpdateScanInfo() {
 static void Measure() {
     static int16_t previousRssi = 0;
     static bool isFirst = true;
-    // KA52M 3-strike confirm (vendor FUN_08006404: 3 consecutive over-floor
-    // reads declare a hit; counter resets on any below-floor read).
-    static uint8_t overCount = 0;
+    // KA52M nested confirm (vendor FUN_080135f2 outer + FUN_08006404 inner):
+    // one Measure call = one sweep visit of this frequency. The per-visit
+    // series (rising edge + 2 same-frequency re-reads 10 ms apart) yields a
+    // candidate; the candidate must repeat on the next loop visit
+    // (scanVisitCandidate) before the scan opens on it. The persistence slot
+    // is cleared on any confirmed-different outcome (open, below-floor visit
+    // of the SAME frequency) and in RelaunchScan; below-floor visits of
+    // other frequencies must NOT clear it (they are the normal case between
+    // the two visits of the candidate).
     uint16_t rssi = scanInfo.rssi = GetRssi();
     UpdateScanInfo();
     if (scanInfo.f % 1300000 == 0 || IsBlacklisted(scanInfo.f)) rssi = scanInfo.rssi = 0;
@@ -1621,33 +1642,39 @@ static void Measure() {
         previousRssi = rssi;
         gIsPeak      = false;
         isFirst      = false;
-        overCount    = 0;
+        scanVisitCandidate = 0;
     }
     // Explicit -dBm floor: rssiTriggerLevelUp stores dBm + 120, so the
     // matching REG_67 level is (stored + 40) * 2 counts (0.5 dB each).
-    // A signal at or above the floor is a hit; no rising-edge or DYN SQL.
-    // Strike 1 additionally requires the flank (rssi > previous + 6): without
-    // it a floor set below the noise fires on every step and the scan jumps
-    // to noise constantly. Strikes 2-3 need only over-floor, so steady
-    // carriers confirm while noise spikes die at strike 1-2.
+    // Series entry additionally requires the flank (rssi > previous + 6):
+    // without it a floor set below the noise fires on every step.
+    // Steady carriers confirm through the series; noise spikes die in it.
     const uint16_t thrRssi = (uint16_t)(settings.rssiTriggerLevelUp + 40) * 2;
     if (!gIsPeak && rssi >= thrRssi && rssi > 0 &&
-        (overCount > 0 || rssi > previousRssi + 6)) {
+        rssi > previousRssi + 6) {
         SYSTEM_DelayMs(10);
-        const uint16_t rssi2 = scanInfo.rssi = GetRssi();
+        const uint16_t rssi2 = GetRssi();
         if (rssi2 >= thrRssi) {
-            if (++overCount >= 3) {
-                peak.f = scanInfo.f;
-                peak.i = scanInfo.i - 1;
-                gIsPeak = true;
-                UpdateNoiseOff();
-                overCount = 0;
+            SYSTEM_DelayMs(10);
+            const uint16_t rssi3 = scanInfo.rssi = GetRssi();
+            if (rssi3 >= thrRssi) {
+                if (scanVisitCandidate == scanInfo.f) {
+                    peak.f = scanInfo.f;
+                    peak.i = scanInfo.i;
+                    gIsPeak = true;
+                    UpdateNoiseOff();
+                    scanVisitCandidate = 0;
+                } else {
+                    scanVisitCandidate = scanInfo.f;
+                }
             }
+            else { scanInfo.rssi = rssi2; }
         }
-        else overCount = 0;
-        scanInfo.rssi = rssi2;
     }
-    else if (rssi < thrRssi) overCount = 0;
+    else if (rssi < thrRssi && scanVisitCandidate == scanInfo.f) {
+        // Same frequency, now below floor: the candidate is gone.
+        scanVisitCandidate = 0;
+    }
     if (!gIsPeak || !isListening) previousRssi = rssi;
     else if (rssi < previousRssi) previousRssi = rssi;
 
@@ -2135,9 +2162,12 @@ static void NextScanStep() {
 
 void NextAppMode(void) {
     static uint8_t PreviousPttEmission;
+    // KA52M key 6: cycle CHANNEL -> BAND -> RANGE -> CHANNEL.
     if (Spectrum_state == CHANNEL_MODE) {
-        Spectrum_state = SCAN_BAND_MODE;
         PreviousPttEmission = PttEmission;
+        Spectrum_state = SCAN_BAND_MODE;
+    } else if (Spectrum_state == SCAN_BAND_MODE) {
+        Spectrum_state = SCAN_RANGE_MODE;
     } else {
         Spectrum_state = CHANNEL_MODE;
         PttEmission = PreviousPttEmission;
@@ -2443,10 +2473,35 @@ static void HandleKeyParameters(uint8_t key) {
                         SpectrumSleepMs = PS_Steps[IndexPS];
                       break;
                 case PARAM_NOISE_LEVEL_OFF:
-                      Noislvl_OFF = isKey3 ? 
-                                  (Noislvl_OFF >= 80 ? 0  : Noislvl_OFF + 1) :
-                                  (Noislvl_OFF <= 0  ? 80 : Noislvl_OFF - 1);
-                      Noislvl_ON = Noislvl_OFF - NoiseHysteresis;                      
+                      Noislvl_OFF = isKey3 ?
+                                  (Noislvl_OFF >= 127 ? 0  : Noislvl_OFF + 1) :
+                                  (Noislvl_OFF <= 0  ? 127 : Noislvl_OFF - 1);
+                      Noislvl_ON = (Noislvl_OFF > NoiseHyst) ? Noislvl_OFF - NoiseHyst : 0;
+                      break;
+                case PARAM_SCAN_SPEED: {
+                      uint8_t cur = (ScanSpeedIdx >= SCAN_SPEED_COUNT) ? 0 : ScanSpeedIdx;
+                      if (isKey3) cur = (cur >= SCAN_SPEED_COUNT - 1) ? 0 : cur + 1;
+                      else cur = (cur == 0) ? SCAN_SPEED_COUNT - 1 : cur - 1;
+                      SetScanSpeed(cur);
+                      break;
+                }
+                case PARAM_RSSI_DELAY:
+                      // Direct dwell edit (1..10 ms); leaves the presets for CUSTOM.
+                      DelayRssi = isKey3 ?
+                                  (DelayRssi >= 10000 ? 1000 : DelayRssi + 1000) :
+                                  (DelayRssi <= 1000 ? 10000 : DelayRssi - 1000);
+                      ScanSpeedIdx = 0xFF;
+                      break;
+                case PARAM_GLITCH:
+                      GlitchThr = isKey3 ?
+                                  (GlitchThr >= 127 ? 0 : GlitchThr + 1) :
+                                  (GlitchThr == 0 ? 127 : GlitchThr - 1);
+                      break;
+                case PARAM_NOISE_HYST:
+                      NoiseHyst = isKey3 ?
+                                  (NoiseHyst >= 30 ? 0 : NoiseHyst + 1) :
+                                  (NoiseHyst == 0 ? 30 : NoiseHyst - 1);
+                      Noislvl_ON = (Noislvl_OFF > NoiseHyst) ? Noislvl_OFF - NoiseHyst : 0;
                       break;
                 case PARAM_OSD_POPUP:
                       osdPopupIndex = isKey3 ? 
@@ -2554,14 +2609,11 @@ static void HandleKeySpectrum(uint8_t key) {
             if (historyListActive) {
                 DeleteHistoryItem();
             } else {
-                /* ToggleListeningBW(1);
+                // KA52M key 3: cycle the listen bandwidth.
+                ToggleListeningBW(1);
                 char bwText[32];
                 sprintf(bwText, "BW: %s", bwNames[settings.listenBw]);
-                ShowOSDPopup(bwText); */
-                SetScanSpeed((uint8_t)(ScanSpeedIdx + 1) % SCAN_SPEED_COUNT);
-                char spdText[16];
-                sprintf(spdText, "%s", ScanSpeedLabels[ScanSpeedIdx]);
-                ShowOSDPopup(spdText);
+                ShowOSDPopup(bwText);
             }
             break;
         case KEY_9: {
@@ -2604,9 +2656,19 @@ static void HandleKeySpectrum(uint8_t key) {
         case KEY_2:
             if (historyListActive) SaveHistoryToFreeChannel();
             else {
-                Backlight_On = !Backlight_On;
-                if (Backlight_On) {BACKLIGHT_TurnOn();}
-                else {BACKLIGHT_TurnOff();}
+                // KA52M key 2: choose the channel list / band (same as key 4).
+                if (Spectrum_state == SCAN_BAND_MODE) {
+                    SetState(BAND_LIST_SELECT);
+                    bandListSelectedIndex = 0;
+                    bandListScrollOffset  = 0;
+                    return;
+                }
+                if (Spectrum_state == CHANNEL_MODE) {
+                    SetState(SCANLIST_SELECT);
+                    scanListSelectedIndex = 0;
+                    scanListScrollOffset  = 0;
+                    return;
+                }
             }
             break;
         case KEY_UP:
@@ -2790,9 +2852,22 @@ static void HandleKeySpectrum(uint8_t key) {
             ShowOSDPopup(Text);
             }
         break;
-    case KEY_PTT:
-        SpectrumTransmit();
+    case KEY_PTT: {
+        // KA52M: PTT exits the spectrum and copies the current frequency
+        // into the VFO (same pattern as the Close Call exit path).
+        VFO_Info_t *vfo = &gEeprom.VfoInfo[gEeprom.TX_VFO];
+        const uint32_t pf = scanInfo.f;
+        const bool air = (pf >= 10800000u && pf <= 13700000u);
+        vfo->freq_config_RX.Frequency = pf;
+        vfo->Modulation               = air ? MODULATION_AM : MODULATION_FM;
+        vfo->CHANNEL_BANDWIDTH        = air ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_NARROW;
+        gEeprom.ScreenChannel = FREQ_CHANNEL;
+        gEeprom.MrChannel     = FREQ_CHANNEL;
+        SETTINGS_SaveChannel(FREQ_CHANNEL, gEeprom.TX_VFO, vfo, 2);
+        SETTINGS_SaveVfoIndices();
+        DeInitSpectrum();
         break;
+    }
     case KEY_MENU:
             if (historyListActive) scanInfo.f = GetHistoryFreq(historyListIndex);
             SpectrumMonitor = 1;
@@ -3613,6 +3688,20 @@ void APP_RunSatcomSpectrum(void) {
     SetScanSpeed(savedSpeed);
 }
 
+// KA52M FREQ entry: open the range scan centered on the given frequency,
+// keeping the currently configured span width.
+void SPECTRUM_EnterFreqCentered(uint32_t f) {
+    uint32_t width = (RangeStop > RangeStart) ? (RangeStop - RangeStart) : 200000;
+    if (f < FMIN) f = FMIN;
+    if (f > FMAX) f = FMAX;
+    RangeStart = (f > width / 2) ? f - width / 2 : FMIN;
+    RangeStop = RangeStart + width;
+    if (RangeStop > FMAX) { RangeStop = FMAX; RangeStart = FMAX - width; }
+    Spectrum_state = SCAN_RANGE_MODE;
+    gEeprom.CURRENT_STATE = 2;
+    APP_RunSpectrum();
+}
+
 void APP_RunSpectrum(void) {    
     for (;;) {
         SpectrumMonitor = 0;
@@ -3773,6 +3862,9 @@ typedef struct {
     uint8_t ScanSpeedIdx; // 0..4 channel-scan speed index (was bool FastSpeed; same offset/size)
     uint8_t reserved; // kept so FmSoftGate stays at its previous EEPROM offset
     uint8_t FmSoftGate;
+    uint8_t GlitchThr;  // KA52M GLITCH gate (0 = off); 0xFF migrates to 15
+    uint8_t NoiseHystV; // KA52M NOISE HYST; 0xFF migrates to 13
+    uint8_t ParamsV3;   // 0x5A once the two bytes above hold real values
 } SettingsEEPROM;
 
 
@@ -3824,8 +3916,21 @@ void LoadSettings()
     MaxListenTime = listenSteps[IndexMaxLT];
     IndexPS = (eepromData.IndexPS <= 5) ? eepromData.IndexPS : 0;
     SpectrumSleepMs = PS_Steps[IndexPS];
-    Noislvl_OFF = NoisLvl;   // hard-coded: hold the peak monitor as long as possible
-    Noislvl_ON  = Noislvl_OFF - NoiseHysteresis; 
+    // KA52M NOISE LVL (default 48): load the stored value, migrating
+    // first-boot 0xFF and the old hard-coded 80 to the vendor default.
+    Noislvl_OFF = eepromData.Noislvl_OFF;
+    if (Noislvl_OFF == 0xFF || Noislvl_OFF == 80 || Noislvl_OFF > 127)
+        Noislvl_OFF = 48;
+    // KA52M GLITCH / NOISE HYST (tab defaults 15/13).
+    if (eepromData.ParamsV3 != 0x5A) {
+        GlitchThr = 15;
+        NoiseHyst = 13;
+        eepromData.ParamsV3 = 0x5A;
+    } else {
+        GlitchThr = (eepromData.GlitchThr <= 127) ? eepromData.GlitchThr : 15;
+        NoiseHyst = (eepromData.NoiseHystV <= 30) ? eepromData.NoiseHystV : 13;
+    }
+    Noislvl_ON  = (Noislvl_OFF > NoiseHyst) ? Noislvl_OFF - NoiseHyst : 0;
     UOO_trigger = eepromData.UOO_trigger;
     osdPopupIndex = (eepromData.osdPopupIndex <= 5) ? eepromData.osdPopupIndex : 1;
     osdPopupSetting = osdPopupTimes[osdPopupIndex];
@@ -3835,7 +3940,9 @@ void LoadSettings()
     gMonitorScan = eepromData.gMonitorScan;   
     TxChannel = eepromData.TxChannel;   
     gSetting_set_audio_am = eepromData.gSetting_set_audio_am;
-    SetScanSpeed(eepromData.ScanSpeedIdx);
+    // 0xFF (CUSTOM dwell) is session-only: the dwell itself is not
+    // persisted, so fall back to the default preset on load.
+    SetScanSpeed(eepromData.ScanSpeedIdx == 0xFF ? SCAN_SPEED_DEFAULT : eepromData.ScanSpeedIdx);
     // FM soft gate is ON by default now: migrate old EEPROMs once (marker in
     // the reserved byte); afterwards the stored on/off is honoured.
     if (eepromData.reserved != 0x5A) {
@@ -3891,6 +3998,9 @@ static void SaveSettings()
     eepromData.TxChannel = TxChannel;
     eepromData.gSetting_set_audio_am = gSetting_set_audio_am;
     eepromData.ScanSpeedIdx = ScanSpeedIdx;
+    eepromData.GlitchThr = GlitchThr;
+    eepromData.NoiseHystV = NoiseHyst;
+    eepromData.ParamsV3 = 0x5A;
     eepromData.FmSoftGate = FmSoftGate ? 1 : 0;
     eepromData.reserved = 0x5A; // migration marker: FM soft gate default already applied
   
@@ -3977,8 +4087,10 @@ void ClearSettings()
     IndexMaxLT = 0;
     IndexPS = 0;
     Backlight_On = 1;
-    Noislvl_OFF = NoisLvl; 
-    Noislvl_ON = NoisLvl - NoiseHysteresis;  
+    Noislvl_OFF = 48; // KA52M NOISE LVL default
+    Noislvl_ON = (Noislvl_OFF > NoiseHyst) ? Noislvl_OFF - NoiseHyst : 0;
+    GlitchThr = 15;
+    NoiseHyst = 13;
     UOO_trigger = 5;
     osdPopupIndex = 1;
     osdPopupSetting = osdPopupTimes[osdPopupIndex];
@@ -4320,8 +4432,28 @@ static void GetParametersRow(uint16_t index, ListRow *row) {
             snprintf(row->right, sizeof(row->right), "%s", labelsPS[IndexPS]);
             break;
         case PARAM_NOISE_LEVEL_OFF:
-            snprintf(row->left,  sizeof(row->left),  "Nois LVL OFF:");
+            snprintf(row->left,  sizeof(row->left),  "NOISE LVL:");
             snprintf(row->right, sizeof(row->right), "%d", Noislvl_OFF);
+            break;
+        case PARAM_SCAN_SPEED:
+            snprintf(row->left,  sizeof(row->left),  "Scan Speed:");
+            if (ScanSpeedIdx >= SCAN_SPEED_COUNT)
+                snprintf(row->right, sizeof(row->right), "CUSTOM");
+            else
+                snprintf(row->right, sizeof(row->right), "%s", ScanSpeedLabels[ScanSpeedIdx]);
+            break;
+        case PARAM_RSSI_DELAY:
+            snprintf(row->left,  sizeof(row->left),  "RSSI Delay:");
+            snprintf(row->right, sizeof(row->right), "%u.%ums",
+                     DelayRssi / 1000, (DelayRssi % 1000) / 100);
+            break;
+        case PARAM_GLITCH:
+            snprintf(row->left,  sizeof(row->left),  "Glitch:");
+            snprintf(row->right, sizeof(row->right), "%d", GlitchThr);
+            break;
+        case PARAM_NOISE_HYST:
+            snprintf(row->left,  sizeof(row->left),  "Noise Hyst:");
+            snprintf(row->right, sizeof(row->right), "%d", NoiseHyst);
             break;
         case PARAM_OSD_POPUP:
             snprintf(row->left, sizeof(row->left), "Popups:");

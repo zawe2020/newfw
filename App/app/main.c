@@ -234,6 +234,10 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
             break;
 
         case KEY_9:
+            // F+9: KA52M FREQ entry - range scan centered on the current VFO.
+            SPECTRUM_EnterFreqCentered(gTxVfo->freq_config_RX.Frequency);
+            gRequestDisplayScreen = DISPLAY_MAIN;
+            break;
         case KEY_UP:
         case KEY_DOWN:
             break;
