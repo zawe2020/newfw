@@ -84,7 +84,7 @@ static uint32_t SpectrumRangeStop = FMIN;
 static const uint16_t ScanSpeedDwellUs[] = {10000, 5000, 2500, 1667, 1250};
 static const char *ScanSpeedLabels[] = {"100 CH/S", "200 CH/S", "400 CH/S", "600 CH/S", "800 CH/S"};
 #define SCAN_SPEED_COUNT   5
-#define SCAN_SPEED_DEFAULT 1
+#define SCAN_SPEED_DEFAULT 2
 static uint16_t DelayRssi = 5000;
 static uint16_t SpectrumDelay = 0;    
 static uint16_t MaxListenTime = 0;    
@@ -117,7 +117,7 @@ static uint8_t scanPersistN[SCAN_PERSIST_SLOTS];
 static uint8_t  GlitchThr = 15;
 static uint8_t  NoiseHyst = 13;
 static uint16_t osdPopupSetting = 500;      
-static uint16_t UOO_trigger = 15;
+static uint16_t UOO_trigger = 20;
 static uint8_t  AUTO_KEYLOCK = AUTOLOCK_OFF;
 static bool     SoundBoost = 0;             
 static uint8_t  PttEmission = 0;            
@@ -4137,7 +4137,7 @@ void ClearSettings()
     Noislvl_ON = (Noislvl_OFF > NoiseHyst) ? Noislvl_OFF - NoiseHyst : 0;
     GlitchThr = 15;
     NoiseHyst = 13;
-    UOO_trigger = 5;
+    UOO_trigger = 20; // KA52M REC TRIG default
     osdPopupIndex = 1;
     osdPopupSetting = osdPopupTimes[osdPopupIndex];
     Spectrum_state = SCAN_RANGE_MODE; 
