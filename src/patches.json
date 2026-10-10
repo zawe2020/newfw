@@ -21,9 +21,9 @@
     },
     {
       "addr": "0x0801B466",
-      "new_ascii": "UV-K1 RADIO",
+      "new_ascii": "WELCOME - K1",
       "orig_ascii": "WELCOME PILOT",
-      "reason": "boot screen PONMSG: show UV-K1 RADIO"
+      "reason": "boot screen PONMSG line 1: show WELCOME - K1 (slot is exactly 14B; battery line has no string slot, see commit msg)"
     },
     {
       "addr": "0x0801B6A4",
