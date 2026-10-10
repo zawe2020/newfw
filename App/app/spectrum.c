@@ -170,6 +170,12 @@ static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 static uint16_t scanFloor = 0;
 static ModulationMode_t scanBaseModulation = MODULATION_FM; // VFO demod at entry
 
+// Per-position noise bins for the channel sweep (position = i & 127): each
+// channel is gated against its OWN noise instead of the average of the whole
+// list, so empty/static channels stop opening 24/7 at a low D.
+#define CHAN_FLOOR_SLOTS 128
+static uint16_t chanFloorSlots[CHAN_FLOOR_SLOTS];
+
 enum
 {
     SCAN_SRC_RANGE = 0,
@@ -843,6 +849,9 @@ static void LoadScanChannels()
     scanChannelLastF  = SETTINGS_FetchChannelFrequency(scanChannelLast);
     scanChannel = scanChannelFirst;
     scanChannelPending = false;
+
+    // A fresh list: forget the previous channel set's noise bins.
+    memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
 }
 
 // Load the band entries stored in the last SPECTRUM_MAX_BANDS channel slots:
@@ -1027,6 +1036,30 @@ static void UpdateScanInfo()
     }
 }
 
+// The baseline used for the capture gate: the channel's own noise bin during
+// a channel sweep (falls back to the global baseline while unlearned), the
+// global baseline everywhere else.
+static uint16_t ScanFloorBase()
+{
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        const uint16_t bin = chanFloorSlots[peak.i & (CHAN_FLOOR_SLOTS - 1)];
+        if (bin != 0)
+            return bin;
+    }
+    return scanFloor;
+}
+
+static uint16_t ComputeTriggerLevel()
+{
+    const uint16_t base = ScanFloorBase();
+    return (base == 0)
+               ? RSSI_MAX_VALUE
+               : (uint16_t)(base + ((scanSource == SCAN_SRC_CHANNELS)
+                                        ? SPECTRUM_DynSqlDeltaCh()
+                                        : SPECTRUM_DynSqlDelta()));
+}
+
 static void AutoTriggerLevel()
 {
     // KA52M DynSQL model (shared with Close Call): the capture gate is the
@@ -1035,11 +1068,7 @@ static void AutoTriggerLevel()
     // resets. 50 = OFF (DYN) uses the fallback delta.
     uint16_t oldTrigger = settings.rssiTriggerLevel;
 
-    settings.rssiTriggerLevel = (scanFloor == 0)
-        ? RSSI_MAX_VALUE
-        : (uint16_t)(scanFloor + ((scanSource == SCAN_SRC_CHANNELS)
-                                      ? SPECTRUM_DynSqlDeltaCh()
-                                      : SPECTRUM_DynSqlDelta()));
+    settings.rssiTriggerLevel = ComputeTriggerLevel();
 
     if (settings.rssiTriggerLevel != oldTrigger)
         redrawStatus = true;
@@ -1120,6 +1149,19 @@ static void Measure()
         else
             scanFloor = (uint16_t)((scanFloor * 7u + rssi) / 8u);
     }
+
+    // Channel sweep: keep a per-position noise bin (adopt on first visit,
+    // slow IIR afterwards) so every channel is gated against its own noise.
+    if (scanSource == SCAN_SRC_CHANNELS && currentState == SPECTRUM && rssi > 0)
+    {
+        uint16_t *bin = &chanFloorSlots[(uint16_t)scanInfo.i & (CHAN_FLOOR_SLOTS - 1)];
+        if (*bin == 0)
+            *bin = rssi;
+        else if (isListening && rssi < *bin)
+            *bin = rssi;
+        else
+            *bin = (uint16_t)((*bin * 7u + rssi) / 8u);
+    }
 }
 
 static void RequestAutoTriggerRecalibration()
@@ -1161,6 +1203,7 @@ static void ResetSpectrumToDefaults()
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
     autoNoiseFloor = RSSI_MAX_VALUE;
     scanFloor = 0;
+    memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
 
     // Keep frequency/range unchanged; recompute move step from fresh scan params.
     settings.frequencyChangeStep = GetBW() >> 1;
@@ -1216,11 +1259,7 @@ static void UpdateRssiTriggerLevel(bool inc)
         SPECTRUM_AdjustDynSql(inc ? 1 : -1);
     // Apply immediately: the release threshold and the next open gate must
     // follow the new D without waiting for the next sweep end.
-    settings.rssiTriggerLevel = (scanFloor == 0)
-        ? RSSI_MAX_VALUE
-        : (uint16_t)(scanFloor + ((scanSource == SCAN_SRC_CHANNELS)
-                                      ? SPECTRUM_DynSqlDeltaCh()
-                                      : SPECTRUM_DynSqlDelta()));
+    settings.rssiTriggerLevel = ComputeTriggerLevel();
     redrawScreen = true;
     redrawStatus = true;
 }
@@ -2800,6 +2839,7 @@ void APP_RunSpectrum()
     SPECTRUM_LoadParams();
     manualSetFlag = false;
     scanFloor = 0;
+    memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
     // No stale gate from the EEPROM: the first sweep must learn the noise
     // floor before anything can open (prevents an instant noise-open).
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
