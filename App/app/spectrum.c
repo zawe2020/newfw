@@ -1828,11 +1828,6 @@ static void DrawF(uint32_t f)
     // Left-aligned (End == Start = 43) so it does not collide with BW at x=108.
     UI_PrintStringSmallNormal(String, 43, 43, 0);
 
-    sprintf(String, "%3s", gModulationStr[settings.modulationType]);
-    GUI_DisplaySmallest(String, 116, 1, false, true);
-    sprintf(String, "%4sk", bwOptions[settings.listenBw]);
-    GUI_DisplaySmallest(String, 108, 7, false, true);
-
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
     ShowChannelName(f);
 #endif
@@ -1841,22 +1836,13 @@ static void DrawF(uint32_t f)
 static void DrawNums()
 {
 
-    if (currentState == SPECTRUM)
+    if (currentState == SPECTRUM && scanSource == SCAN_SRC_CHANNELS)
     {
-        if (scanSource == SCAN_SRC_CHANNELS)
-            sprintf(String, "%uCH", (unsigned)scanChannelCount);
-        else
-        {
-#ifdef ENABLE_SCAN_RANGES
-            sprintf(String, "%ux", gScanRangeStart ? GetStepsCountDisplay() : GetStepsCount());
-#else
-            sprintf(String, "%ux", GetStepsCount());
-#endif
-        }
+        // Channel scan keeps the list size at the top left. The steps count,
+        // scan step, modulation and listen BW texts were removed from the
+        // spectrum screens to declutter the top area.
+        sprintf(String, "%uCH", (unsigned)scanChannelCount);
         GUI_DisplaySmallest(String, 0, 1, false, true);
-        sprintf(String, "%u.%02uk", GetScanStep() / 100, GetScanStep() % 100);
-        GUI_DisplaySmallest(String, 0, 7, false, true);
-
     }
 
     if (scanSource == SCAN_SRC_CHANNELS)
@@ -1922,22 +1908,10 @@ static bool SpectrumColumnAtOrAboveY(const uint8_t *topY, uint8_t x, uint8_t y)
     return false;
 }
 
-static uint8_t GetScanStepTextWidth()
-{
-    return (sprintf(NULL, "%u", GetScanStep() / 100) + 4) * 4; // "%u.%02uk", 4 px advance per char
-}
-
-static uint8_t GetBwTextWidth()
-{
-    return (strlen(bwOptions[settings.listenBw]) * 4) + 4; // 4 px advance per char
-}
-
 static void DrawRssiTriggerLevel(const uint8_t *topY)
 {
     if (settings.rssiTriggerLevel == RSSI_MAX_VALUE || monitorMode)
         return;
-    uint8_t scanStepTextWidth = GetScanStepTextWidth();
-    uint8_t bwTextWidth = GetBwTextWidth();
     uint8_t y = Rssi2Y(settings.rssiTriggerLevel);
     for (uint8_t x = 0; x < 128; x += 2)
     {
@@ -1945,46 +1919,9 @@ static void DrawRssiTriggerLevel(const uint8_t *topY)
             continue;
         if (y <= 4 && x >= 41 && x <= 114)
             continue; // frequency text (rows 0-4, x 43..112)
-        if (y <= 12 && (x < scanStepTextWidth + 2 || x >= 128 - bwTextWidth - 2))
-            continue;
         if (gFrameBuffer[y / 8][x] & (1 << (y % 8)))
             continue;
         PutPixel(x, y, true);
-    }
-}
-
-static void DrawTicks()
-{
-    if (scanSource == SCAN_SRC_CHANNELS)
-        return;   // channel list has no linear frequency span
-
-    uint32_t f = GetFStart();
-    uint32_t span = GetFEnd() - GetFStart();
-    uint32_t step = span / 128;
-    for (uint8_t i = 0; i < 128; i += (1 << settings.stepsCount))
-    {
-        f = GetFStart() + span * i / 128;
-        uint8_t barValue = 0b00000001;
-        (f % 10000) < step && (barValue |= 0b00000010);
-        (f % 50000) < step && (barValue |= 0b00000100);
-        (f % 100000) < step && (barValue |= 0b00011000);
-
-        gFrameBuffer[5][i] |= barValue;
-    }
-
-    // center
-    if (IsCenterMode())
-    {
-        memset(gFrameBuffer[5] + 62, 0x80, 5);
-        gFrameBuffer[5][64] = 0xff;
-    }
-    else
-    {
-        memset(gFrameBuffer[5] + 1, 0x80, 3);
-        memset(gFrameBuffer[5] + 124, 0x80, 3);
-
-        gFrameBuffer[5][0] = 0xff;
-        gFrameBuffer[5][127] = 0xff;
     }
 }
 
@@ -2231,7 +2168,6 @@ static void RenderSpectrum()
     uint8_t topY[128];
 
     BuildCurrentSpectrumTopY(topY);
-    DrawTicks();
     DrawArrow(arrowX);
     DrawSpectrumCurve(topY);
     // Live frequency (the old code showed the stale peak from the previous
