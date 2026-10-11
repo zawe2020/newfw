@@ -193,6 +193,9 @@ typedef struct
 } SpectrumBand_t;
 
 static SpectrumBand_t scanBands[SPECTRUM_MAX_BANDS];
+static bool    bandMenuOpen = false;   // MENU band picker overlay (band scan)
+static uint8_t bandMenuSel  = 0;
+#define BAND_MENU_VISIBLE 6
 static uint8_t scanBandCount = 0;
 static uint8_t scanBandIndex = 0;
 
@@ -1195,6 +1198,7 @@ static void ResetSpectrumToDefaults()
     autoSensitivity = AUTO_SENS_NORMAL;
     monitorMode = false;
     menuState = 0;
+    bandMenuOpen = false;
     lockAGC = false;
 
     settings.scanStepIndex = S_STEP_25_0kHz;
@@ -2026,6 +2030,44 @@ static bool OnKeyDownCommon(uint8_t key) {
 static void OnKeyDown(uint8_t key) {
     bool isTrue = (key == KEY_1 || key == KEY_2);
 
+    // Band picker overlay (Close Call style): its own key map while open.
+    if (bandMenuOpen)
+    {
+        switch (key)
+        {
+        case KEY_UP:
+            if (bandMenuSel == 0)
+                bandMenuSel = (uint8_t)(scanBandCount - 1);
+            else
+                bandMenuSel--;
+            redrawScreen = true;
+            break;
+        case KEY_DOWN:
+            if (bandMenuSel + 1 >= scanBandCount)
+                bandMenuSel = 0;
+            else
+                bandMenuSel++;
+            redrawScreen = true;
+            break;
+        case KEY_MENU:
+        case KEY_PTT:
+            bandMenuOpen = false;
+            scanBandIndex = bandMenuSel;
+            RelaunchScan();
+            preventKeypress = false;   // hold-repeat stays live after the restart
+            redrawScreen = true;
+            redrawStatus = true;
+            break;
+        case KEY_EXIT:
+            bandMenuOpen = false;
+            redrawScreen = true;
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+
     switch (key)
     {
     case KEY_1:
@@ -2113,6 +2155,16 @@ static void OnKeyDown(uint8_t key) {
     case KEY_PTT:
         SetState(STILL);
         TuneToPeak();
+        break;
+
+    case KEY_MENU:
+        // Band scan: open the full-screen band picker (Close Call style).
+        if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
+        {
+            bandMenuOpen = true;
+            bandMenuSel = (scanBandIndex < scanBandCount) ? scanBandIndex : 0;
+            redrawScreen = true;
+        }
         break;
 
     case KEY_EXIT:
@@ -2225,8 +2277,50 @@ static void RenderStatus()
     ST7565_BlitStatusLine();
 }
 
+// Full-screen band picker (Close Call style list): MENU in band scan opens
+// it; UP/DOWN move the highlight, MENU/PTT confirm, EXIT cancels.
+static void RenderBandMenu()
+{
+    char line[32];
+    UI_DisplayClear();
+
+    snprintf(line, sizeof(line), "SELECT BAND %u/%u",
+             (unsigned)(bandMenuSel + 1), (unsigned)scanBandCount);
+    UI_PrintStringSmallBold(line, 0, 0, 0);
+
+    // Scroll window: rows 1..6 below the title (row 7 is out of bounds).
+    uint8_t first = 0;
+    if (bandMenuSel >= BAND_MENU_VISIBLE)
+        first = (uint8_t)(bandMenuSel - (BAND_MENU_VISIBLE - 1));
+
+    for (uint8_t row = 0; row < BAND_MENU_VISIBLE; row++)
+    {
+        uint8_t p = (uint8_t)(first + row);
+        if (p >= scanBandCount)
+            break;
+        if (p == bandMenuSel)
+        {
+            snprintf(line, sizeof(line), ">%s", scanBands[p].name);
+            UI_PrintStringSmallBold(line, 0, 0, (uint8_t)(row + 1));
+        }
+        else
+        {
+            snprintf(line, sizeof(line), " %s", scanBands[p].name);
+            UI_PrintStringSmallNormal(line, 0, 0, (uint8_t)(row + 1));
+        }
+    }
+
+    ST7565_BlitFullScreen();
+}
+
 static void RenderSpectrum()
 {
+    if (bandMenuOpen)
+    {
+        RenderBandMenu();
+        return;
+    }
+
     // The graph stays hidden until the first sweep has completed: the very
     // first measurements run while the RX chain is still settling and used
     // to paint the whole screen at the top for a few seconds.
@@ -2848,6 +2942,7 @@ void APP_RunSpectrum()
     scanFloor = 0;
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
     blacklistFreqsCount = 0;
+    bandMenuOpen = false;
     // No stale gate from the EEPROM: the first sweep must learn the noise
     // floor before anything can open (prevents an instant noise-open).
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
