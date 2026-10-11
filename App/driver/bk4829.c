@@ -158,6 +158,13 @@ void BK4819_Init(void)
     BK4819_WriteRegister(0x4A, 0x5430);
     BK4819_WriteRegister(BK4819_REG_07, 0x61CE);
 
+    // DTMF decoder coefficients (proven BK4829 reference values)
+    {
+        static const uint8_t dtmf_coeffs[16] = {0x6F, 0x6B, 0x67, 0x62, 0x50, 0x47, 0x3A, 0x2C, 0x41, 0x37, 0x25, 0x17, 0xE4, 0xCB, 0xB5, 0x9F};
+        for (uint8_t i = 0; i < 16; i++)
+            BK4819_WriteRegister(BK4819_REG_09, ((uint16_t)i << 12) | dtmf_coeffs[i]);
+    }
+
     gBK4819_GpioOutState = 0x9000;
 
     BK4819_WriteRegister(BK4819_REG_33, 0x9000);
@@ -478,6 +485,20 @@ void BK4819_SetCDCSSCodeWord(uint32_t CodeWord)
     //
     BK4819_WriteRegister(BK4819_REG_08, (0u << 15) | ((CodeWord >>  0) & 0x0FFF)); // LS 12-bits
     BK4819_WriteRegister(BK4819_REG_08, (1u << 15) | ((CodeWord >> 12) & 0x0FFF)); // MS 12-bits
+}
+
+void BK4819_EnableDTMF(void)
+{
+    // DTMF decoder on (RX only): REG_21 must hold the vendor value, REG_24
+    // <15>=1, threshold=130, <6>=1, <5>=decoder enable, <4>=1 DTMF select,
+    // max symbols=15.
+    BK4819_WriteRegister(BK4819_REG_21, 0x06D8);
+    BK4819_WriteRegister(BK4819_REG_24, (1u << 15) | (130u << 7) | (1u << 6) | (1u << 5) | (1u << 4) | (15u << 0));
+}
+
+void BK4819_DisableDTMF(void)
+{
+    BK4819_WriteRegister(BK4819_REG_24, 0);
 }
 
 void BK4819_SetCTCSSFrequency(uint32_t FreqControlWord)

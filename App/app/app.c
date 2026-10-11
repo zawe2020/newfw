@@ -413,8 +413,25 @@ static void CheckRadioInterrupts(void)
         if (interrupts.ctcssFound)
             g_CTCSS_Lost = false;
 
+        if (interrupts.dtmf5ToneFound) {
+            // Chip reports the code in REG_0B<11:8>: 0-9, 10-13=A-D, 14=*, 15=#
+            const uint8_t code = (BK4819_ReadRegister(BK4819_REG_0B) >> 8) & 0x0F;
+            const char ch = (code <= 9) ? (char)('0' + code)
+                : (code == 10) ? 'A' : (code == 11) ? 'B'
+                : (code == 12) ? 'C' : (code == 13) ? 'D'
+                : (code == 14) ? '*' : '#';
+            if (gDtmfCount < 12) {
+                gDtmfDigits[gDtmfCount++] = ch;
+                gDtmfDigits[gDtmfCount] = '\0';
+            }
+            gUpdateDisplay = true;
+        }
+
         if (interrupts.sqlLost) {
             g_SquelchLost = true;
+            // New reception: fresh DTMF buffer
+            gDtmfCount = 0;
+            gDtmfDigits[0] = '\0';
             BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, true);
             #ifdef ENABLE_FEAT_F4HWN_RX_TX_TIMER
                 gRxTimerCountdown_500ms = 7200;

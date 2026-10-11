@@ -165,6 +165,8 @@ uint8_t           gCDCSSCodeType;
 bool              g_CTCSS_Lost;
 bool              g_CxCSS_TAIL_Found;
 bool              g_SquelchLost;
+char              gDtmfDigits[13];
+uint8_t           gDtmfCount;
 
 volatile uint16_t gFlashLightBlinkCounter;
 

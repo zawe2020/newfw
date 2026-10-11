@@ -313,6 +313,8 @@ extern bool                  g_CxCSS_TAIL_Found;
 
 // true means we are receiving signal
 extern bool                  g_SquelchLost;
+extern char                  gDtmfDigits[13];
+extern uint8_t               gDtmfCount;
 
 extern volatile uint16_t     gFlashLightBlinkCounter;
 
