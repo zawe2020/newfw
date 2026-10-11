@@ -69,16 +69,19 @@ const char gModulationStr[MODULATION_UKNOWN][4] = {
 
             // STOCK - Narrow IF filter (REG54 bits[14:8]=0, bits[7:0]=9), moderate IF gain (REG55 bits[11:8]=4, ref=180)
                     // Selective filter with balanced gain, punchy and detailed, good compromise between rejection and sensitivity
-            {0x0500, 0x9990, 0x9009, 0x31A9},
+                    // REG_2B 0x0100: RX HPF300 ON (cuts sub-bass boom), LPF3K on, de-emph off (as before)
+            {0x0100, 0x9990, 0x9009, 0x31A9},
 
             // OPEN - Wide IF filter, moderate-high IF gain (REG55 bits[11:8]=4)
                     // keep the sensitivity of the wide filter without the
                     // low-end boom/clipping of the old gain-8 seed
-            {0x0600, 0x9990, 0x8846, 0x34C0},
+                    // REG_2B 0x0200: RX HPF300 ON, LPF off (airy), de-emph on
+            {0x0200, 0x9990, 0x8846, 0x34C0},
 
             // DEEP - Same wide IF filter as OPEN with raised audio reference (REG55 ref=0xAF0):
                     // denser, rounder audio with more body on airband voices
-            {0x0600, 0x9990, 0x8846, 0x3AF0}
+                    // REG_2B 0x0200: RX HPF300 ON (body kept, sub-bass removed), LPF off, de-emph on
+            {0x0200, 0x9990, 0x8846, 0x3AF0}
         };
 
         if (profile >= ARRAY_SIZE(am_profiles))
@@ -769,7 +772,7 @@ void RADIO_SetModulation(ModulationMode_t modulation)
             BK4819_WriteRegister(0x42, 0x6f5c);
             BK4819_WriteRegister(0x2a, 0x7434);
             BK4819_WriteRegister(0x4A, (reg_4A_cache & ~127U) | 60); // KA52M AM set
-            BK4819_WriteRegister(0x2B, gSetting_rx_hpf ? 0x0000 : 0x0400); // FAGCI: HP filter (KA52M RxHPF toggle), LP on, de-emph on
+            BK4819_WriteRegister(0x2B, 0x0000); // HP filter ON (profile owns 2B below; RxHPF toggle is FM/AM always-on now)
             BK4819_WriteRegister(0x2F, 0x9990); // FAGCI: AM filter
             AUDIO_ApplyAMProfile(gSetting_set_audio_am);
             BK4819_SetFilterBandwidth(RADIO_GetAMFilterBandwidth(gRxVfo), true);
