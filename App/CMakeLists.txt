@@ -133,10 +133,6 @@ enable_feature(ENABLE_CLOSE_CALL
     app/close_call.c
     app/channel_seed.c
 )
-set(ENABLE_TONE_SCAN TRUE)
-enable_feature(ENABLE_TONE_SCAN
-    app/tone_scan.c
-)
 
 if(NOT ENABLE_RX_ONLY)
     set(ENABLE_RX_ONLY TRUE CACHE BOOL "Forced receive-only build" FORCE)

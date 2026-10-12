@@ -52,7 +52,6 @@ enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     uint8_t       gSetting_set_audio_fm = 5; // SOFT
     uint8_t       gSetting_set_audio_am = 3; // DEEP
     uint8_t       gSetting_rx_hpf = 0; // 300Hz HPF off (KA52M user toggle, vendor default unknown)
-    uint8_t       gSetting_dtmf = 0; // DTMF decoder off (V0.0.29 RX path; enable in menu for live digits)
     uint8_t       gSetting_satcom_afc = 0; // forced on only inside APP_RunSatcomSpectrum (KA52M V5.5 satcom recipe)
 #ifdef ENABLE_FEAT_F4HWN_NARROWER
     bool          gSetting_set_nfm = 0;
@@ -166,8 +165,6 @@ uint8_t           gCDCSSCodeType;
 bool              g_CTCSS_Lost;
 bool              g_CxCSS_TAIL_Found;
 bool              g_SquelchLost;
-char              gDtmfDigits[13];
-uint8_t           gDtmfCount;
 
 volatile uint16_t gFlashLightBlinkCounter;
 

@@ -130,7 +130,6 @@ extern enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     extern uint8_t            gSetting_set_audio_fm;
     extern uint8_t            gSetting_set_audio_am;
     extern uint8_t            gSetting_rx_hpf;
-    extern uint8_t            gSetting_dtmf;
     extern uint8_t            gSetting_satcom_afc;
     #ifdef ENABLE_FEAT_F4HWN_NARROWER
         extern bool               gSetting_set_nfm;
@@ -314,8 +313,6 @@ extern bool                  g_CxCSS_TAIL_Found;
 
 // true means we are receiving signal
 extern bool                  g_SquelchLost;
-extern char                  gDtmfDigits[13];
-extern uint8_t               gDtmfCount;
 
 extern volatile uint16_t     gFlashLightBlinkCounter;
 

@@ -854,12 +854,6 @@ void UI_DisplayMain(void)
         UI_PrintStringSmallBoldRight(String, 127, 7);
     }
 
-    // Live DTMF digits decoded by the BK4819 during this reception.
-    if (gDtmfCount > 0) {
-        sprintf(String, "DTMF %s", gDtmfDigits);
-        UI_PrintStringSmallBold(String, 30, 127, 7);
-    }
-
     if (gScreenLightBannerTicks > 0 && gScreenLightBanner[0])
         UI_DisplayPopup(gScreenLightBanner);
 

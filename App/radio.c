@@ -642,13 +642,6 @@ void RADIO_SetupRegisters(bool switchToForeground)
                 BK4819_EnableScramble(gEeprom.SCRAMBLING_TYPE - 1);
             else
                 BK4819_DisableScramble();
-
-            // DTMF hardware decoder (menu toggle, default OFF = V0.0.29 RX path)
-            if (gSetting_dtmf)
-            {
-                BK4819_EnableDTMF();
-                InterruptMask |= (1u << 11);   // DTMF_5TONE_FOUND
-            }
         }
     }
 
@@ -668,9 +661,6 @@ void RADIO_SetupRegisters(bool switchToForeground)
 
 void RADIO_SetTxParameters(void)
 {
-    // DTMF decoder changes TX audio filtering: always off on TX
-    BK4819_DisableDTMF();
-
     BK4819_FilterBandwidth_t Bandwidth = gCurrentVfo->CHANNEL_BANDWIDTH;
 
     #ifdef ENABLE_FEAT_F4HWN_NARROWER

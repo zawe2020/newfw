@@ -22,10 +22,6 @@
 #include "app/close_call.h"
 #endif
 
-#ifdef ENABLE_TONE_SCAN
-#include "app/tone_scan.h"
-#endif
-
 
 #include "board.h"
 #include "driver/bk4819.h"
@@ -525,7 +521,7 @@ static void MAIN_Key_EXIT(bool bKeyPressed, bool bKeyHeld)
 char    gScreenLightBanner[16] = "";
 uint8_t gScreenLightBannerTicks = 0;
 
-#define QUICK_MENU_ITEMS   10
+#define QUICK_MENU_ITEMS   9
 #define QUICK_MENU_VISIBLE 6
 
 // Returns true when the user picked ADVANCED: the caller then opens the real
@@ -541,7 +537,6 @@ static bool MAIN_QuickMenu(void)
         "CLOSE CALL",
         "A/B SWITCH",
         "FM RADIO",
-        "TONE SCAN",
         "LIGHT: NORMAL",
         "ADVANCED",
     };
@@ -649,11 +644,6 @@ static bool MAIN_QuickMenu(void)
 #endif
             break;
         case 7:
-#ifdef ENABLE_TONE_SCAN
-            APP_RunToneScan();
-#endif
-            break;
-        case 8:
             if (gBackLight)
                 ACTION_BackLight();
             else
