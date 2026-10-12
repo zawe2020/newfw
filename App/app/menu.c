@@ -395,6 +395,10 @@ void MENU_AcceptSetting(void)
             gSetting_rx_hpf = gSubMenuSelection;
             RADIO_SetModulation(gTxVfo->Modulation);
             break;
+        case MENU_DTMF:
+            gSetting_dtmf = gSubMenuSelection;
+            gFlagReconfigureVfos = true;
+            break;
         case MENU_DEL_CH:
             SETTINGS_UpdateChannel(gSubMenuSelection, NULL, false);
             gVfoConfigureMode = VFO_CONFIGURE_RELOAD;
@@ -771,6 +775,9 @@ void MENU_ShowCurrentSetting(void)
             break;
         case MENU_RXHPF:
             gSubMenuSelection = gSetting_rx_hpf;
+            break;
+        case MENU_DTMF:
+            gSubMenuSelection = gSetting_dtmf;
             break;
         #ifdef ENABLE_F_CAL_MENU
             case MENU_F_CALI:

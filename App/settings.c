@@ -51,6 +51,7 @@ void SETTINGS_InitEEPROM(void)
     gEeprom.FlashlightOnRX       = (Data[5] & 0x02) ? true : false;
     gEeprom.MIC_SENSITIVITY      = (Data[7] <  9) ? Data[7] : 4;
     gSetting_rx_hpf = (Data[6] & 0x01); // spare bit, default 0 = HPF off (status quo)
+    gSetting_dtmf = (Data[6] & 0x02) ? 1 : 0; // spare bit, default 0 = decoder off (V0.0.29 RX path)
 
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);
@@ -422,7 +423,7 @@ void SETTINGS_SaveSettings(void)
     State[3] = gEeprom.SCRAMBLING_TYPE;
     State[4] = gEeprom.KEY_LOCK;
     State[5] = (gEeprom.FlashlightOnRX ? 0x02 : 0x00);
-    State[6] = (gSetting_rx_hpf & 0x01);
+    State[6] = (gSetting_rx_hpf & 0x01) | (gSetting_dtmf ? 0x02 : 0x00);
     State[7] = gEeprom.MIC_SENSITIVITY;
 
     // 0x0E78

@@ -98,6 +98,7 @@ const t_menu_item MenuList[] =
     {"BatTyp",      MENU_BATTYP        },
     {"Reset",       MENU_RESET         },
     {"RxHPF",       MENU_RXHPF         },
+    {"DTMF",        MENU_DTMF          },
     {"",            0xff               }
 };
 
@@ -518,6 +519,7 @@ void UI_DisplayMenu(void)
         case MENU_STE:
         case MENU_D_ST:
         case MENU_RXHPF:
+        case MENU_DTMF:
 #ifdef ENABLE_FEAT_F4HWN
         #ifdef ENABLE_FEAT_F4HWN_RX_TX_TIMER //calypso
         case MENU_SET_TMR:
