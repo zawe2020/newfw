@@ -50,8 +50,15 @@ void SETTINGS_InitEEPROM(void)
     gEeprom.KEY_LOCK             = (Data[4] <  2) ? Data[4] : false;
     gEeprom.FlashlightOnRX       = (Data[5] & 0x02) ? true : false;
     gEeprom.MIC_SENSITIVITY      = (Data[7] <  9) ? Data[7] : 4;
-    gSetting_rx_hpf = (Data[6] & 0x01); // spare bit, default 0 = HPF off (status quo)
-    gSetting_dtmf = (Data[6] & 0x02) ? 1 : 0; // spare bit, default 0 = decoder off (V0.0.29 RX path)
+    // Spare bits: our firmware only ever writes 0x00..0x03 here. Any other
+    // value = stale vendor byte or erased flash -> force V0.0.29 defaults.
+    if (Data[6] > 0x03) {
+        gSetting_rx_hpf = 0;
+        gSetting_dtmf = 0;
+    } else {
+        gSetting_rx_hpf = (Data[6] & 0x01); // spare bit, default 0 = HPF off (status quo)
+        gSetting_dtmf = (Data[6] & 0x02) ? 1 : 0; // spare bit, default 0 = decoder off (V0.0.29 RX path)
+    }
 
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);

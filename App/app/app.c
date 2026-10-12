@@ -413,7 +413,7 @@ static void CheckRadioInterrupts(void)
         if (interrupts.ctcssFound)
             g_CTCSS_Lost = false;
 
-        if (interrupts.dtmf5ToneFound) {
+        if (interrupts.dtmf5ToneFound && gSetting_dtmf) {
             // Chip reports the code in REG_0B<11:8>: 0-9, 10-13=A-D, 14=*, 15=#
             const uint8_t code = (BK4819_ReadRegister(BK4819_REG_0B) >> 8) & 0x0F;
             const char ch = (code <= 9) ? (char)('0' + code)
