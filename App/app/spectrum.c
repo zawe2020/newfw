@@ -820,6 +820,9 @@ static void DeInitSpectrum()
 {
     SetF(initialFreq);
     RestoreRegisters();
+    // the spectrum drives the AGC itself: make the main screen rebuild it
+    RADIO_InvalidateAGC();
+    gFlagReconfigureVfos = true;
     isInitialized = false;
 }
 

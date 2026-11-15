@@ -1476,9 +1476,12 @@ static void CC_ProcessResult(void)
         return;
     }
 
-    // A fresh counter capture: keep the shown frequency alive.
+    // A fresh counter capture: keep the shown frequency alive. (It no longer
+    // resets the VHF/UHF path dwell: a persistent capture that is rejected
+    // right below - out of band, blocked, spur - pinned a dual-span preset
+    // to one path forever, e.g. VHF never scanned under VHF+UHF / ALL. The
+    // dwell restarts on every re-arm and is paused while locked.)
     ccAgeMs = 0;
-    ccPathDwellMs = 0;
 
     // A capture elsewhere ends the hard-cap escalation streak (Bug 2 fix).
     if (ccCapFreq != 0) {
@@ -1883,6 +1886,8 @@ static void CC_Render(void)
         char info[16];
         if (ccLocked)
             snprintf(info, sizeof(info), "%s", CC_IsAirbandForFreq(ccFoundFreq) ? "AM" : "FM");
+        else if (ccPreset == CC_PRESET_VUHF)
+            snprintf(info, sizeof(info), "%s", ccFirstUHF ? "UHF 400-470" : "VHF 118-174");
         else if (CC_PresetSpansBoth(ccPreset))
             snprintf(info, sizeof(info), "%s", ccFirstUHF ? "UHF 280-470" : "VHF 118-280");
         else
@@ -2636,6 +2641,15 @@ void APP_RunCloseCall(void)
     // the app's reconfigure pass (above) rebuilds the full normal RX path on
     // the same carrier.
     CC_OpenAudio(false);
+
+    // Always hand a clean receiver back: CC left REG_7E/10..13 at fixed max
+    // gain and its own squelch thresholds. Force the AGC to be rebuilt and
+    // the full RX setup to run (also when nothing was locked).
+    RADIO_InvalidateAGC();
+    if (gVfoConfigureMode == VFO_CONFIGURE_NONE)
+        gVfoConfigureMode = VFO_CONFIGURE;
+    gFlagReconfigureVfos = true;
+
     gRequestDisplayScreen = previousScreen;
     gUpdateDisplay = true;
 }

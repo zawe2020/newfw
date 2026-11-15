@@ -869,9 +869,19 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     RADIO_SetupAGC(modulation == MODULATION_AM, false);
 }
 
+// Cache of the last AGC setup. Close Call (counter max gain) and the
+// spectrum write REG_7E / REG_10..13 directly, behind this cache's back:
+// they must call RADIO_InvalidateAGC() on exit, or the main screen keeps a
+// fixed max gain with no AGC (squelch stuck open on the found frequency).
+static uint8_t lastSettings = 0xFF;
+
+void RADIO_InvalidateAGC(void)
+{
+    lastSettings = 0xFF;
+}
+
 void RADIO_SetupAGC(bool listeningAM, bool disable)
 {
-    static uint8_t lastSettings = 0xFF;
     uint8_t newSettings = (listeningAM << 1) | disable;
     if (lastSettings == newSettings)
         return;
