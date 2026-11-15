@@ -216,7 +216,7 @@ static uint16_t renderTimer = 0;
 // Several sweep steps per Tick(): keyboard poll, one LCD page and the render
 // timer then run once per SCAN_STEPS_PER_TICK measurements instead of once
 // per measurement, which speeds up large sweeps (airband: 760 steps).
-#define SCAN_STEPS_PER_TICK 4
+#define SCAN_STEPS_PER_TICK 8
 
 // Measured duration of the last completed full sweep (shown on the status
 // row), in ms. 0 = not measured yet.
@@ -841,6 +841,17 @@ uint16_t GetRssi()
     return rssi;
 }
 
+// Sweep measurement: no glitch wait. The glitch indicator is an FM
+// demodulator metric and sits high on plain noise, so on a noisy band (most
+// airband channels) the wait above ran its full 50 register reads on every
+// step - the bulk of the sweep time. RSSI does not depend on it; the
+// discarded first read still covers the PLL/AGC settle after the retune.
+static uint16_t GetRssiSweep(void)
+{
+    BK4819_GetRSSI();
+    return BK4819_GetRSSI();
+}
+
 // KA52M-style open confirmation: before the squelch opens, re-read the exact
 // peak frequency and require the signal to still be there (stability window
 // of 10 raw units, like the stock scanner's second read). A lone noise spike
@@ -1272,7 +1283,8 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 
 static void Measure()
 {
-    uint16_t rssi = scanInfo.rssi = GetRssi();
+    uint16_t rssi = scanInfo.rssi =
+        (isListening || currentState != SPECTRUM) ? GetRssi() : GetRssiSweep();
     SetRssiHistory(scanInfo.i, rssi);
 
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
