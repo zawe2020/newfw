@@ -44,7 +44,7 @@ void SETTINGS_InitEEPROM(void)
     if (gSetting_set_audio_fm == 0) gSetting_set_audio_fm = 5; // old FLAT default -> new SOFT default
     gSetting_set_audio_am = (((Data[0] >> 4) & 0x0F) < 4) ? ((Data[0] >> 4) & 0x0F) : 1;
     if (gSetting_set_audio_am == 1) gSetting_set_audio_am = 3; // old STOCK default -> new DEEP default
-    gEeprom.SQUELCH_LEVEL        = (Data[1] > 0 && Data[1] < 10) ? Data[1] : 1;
+    gEeprom.SQUELCH_LEVEL        = (Data[1] < 10) ? Data[1] : 1;   // 0 (= open) is a valid saved value
     gEeprom.TX_TIMEOUT_TIMER     = (Data[2] > 4 && Data[2] < 180) ? Data[2] : 11;
     gEeprom.SCRAMBLING_TYPE      = (Data[3] > 0 && Data[3] < 11) ? Data[3] : 0;
     gEeprom.KEY_LOCK             = (Data[4] <  2) ? Data[4] : false;
@@ -472,7 +472,9 @@ void SETTINGS_SaveSettings(void)
 
     // 0x0E90
     State = SecBuf;
-    State[0] |= gEeprom.KEY_M_LONG_PRESS_ACTION << 1;
+    // bit 0 belongs to something else; bits 7..1 hold the action (an OR
+    // here could only ever add bits, so changing the action corrupted it)
+    State[0] = (uint8_t)((State[0] & 0x01) | (gEeprom.KEY_M_LONG_PRESS_ACTION << 1));
     State[1] = gEeprom.KEY_1_SHORT_PRESS_ACTION;
     State[2] = gEeprom.KEY_1_LONG_PRESS_ACTION;
     State[3] = gEeprom.KEY_2_SHORT_PRESS_ACTION;
@@ -486,8 +488,12 @@ void SETTINGS_SaveSettings(void)
     // 0x0EA0
     State = SecBuf + 0x10;
 #ifdef ENABLE_RSSI_BAR
-    State[1] = gEeprom.S0_LEVEL;
-    State[2] = gEeprom.S9_LEVEL;
+    // These bytes hold the per-band dBm correction table (read back at boot,
+    // also edited by CHIRP). The old code wrote the never-initialised
+    // S0/S9 levels (0) here, so after the first settings save the airband
+    // and 50 MHz corrections silently became 0 (S-meter off by up to 25 dB).
+    for (uint8_t i = 0; i < 7; i++)
+        State[i + 1] = (uint8_t)dBmCorrTable[i];
 #endif
 
     // 0x0EA8
@@ -576,6 +582,7 @@ void SETTINGS_SaveChannel(uint16_t Channel, uint8_t VFO, const VFO_Info_t *pVFO,
         State_t *State;
 
         uint8_t Buf[0x10];
+        memset(Buf, 0, sizeof(Buf));   // bytes 13/15 were stack garbage in flash
 
         State = (State_t *)Buf;
         State -> _32[0] = pVFO->freq_config_RX.Frequency;

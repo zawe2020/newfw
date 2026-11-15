@@ -1239,12 +1239,22 @@ uint8_t BK4819_GetAfTxRx(void)
     return BK4819_ReadRegister(BK4819_REG_6F) & 0x003F;
 }
 
+// RX audio mute owned by the AM noise gate. Every writer of the AF level
+// goes through BK4819_SetRxAudioGain(), so a closed gate can no longer be
+// silently re-opened by RADIO_SetupRegisters() / APP_StartListening().
+static bool rxAudioMuted = false;
+
+void BK4819_SetRxAudioMute(bool mute) {
+    rxAudioMuted = mute;
+    BK4819_SetRxAudioGain();
+}
+
 void BK4819_SetRxAudioGain(void) {
-    BK4819_WriteRegister(BK4819_REG_48,
+    BK4819_WriteRegister(BK4819_REG_48, rxAudioMuted ? 0u : (uint16_t)(
         (11u << 12)                |     // ??? .. 0 ~ 15, doesn't seem to make any difference
         ( 0u << 10)                |     // AF Rx Gain-1
         (gEeprom.VOLUME_GAIN << 4) |     // AF Rx Gain-2
-        (gEeprom.DAC_GAIN    << 0));     // AF DAC Gain (after Gain-1 and Gain-2)
+        (gEeprom.DAC_GAIN    << 0)));    // AF DAC Gain (after Gain-1 and Gain-2)
 }
 
 bool BK4819_GetFrequencyScanResult(uint32_t *pFrequency)

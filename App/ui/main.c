@@ -21,6 +21,9 @@
 #include "board.h"
 #include "dcs.h"
 #include "driver/bk4819.h"
+#ifdef ENABLE_AM_FIX
+#include "driver/am_fix.h"
+#endif
 #include "driver/gpio.h"
 #include "driver/st7565.h"
 #include "external/printf/printf.h"
@@ -312,6 +315,12 @@ void DisplayRSSIBar(const bool now)
     int16_t rssi_dBm =
         BK4819_GetRSSI_dBm()
         + dBmCorrTable[gRxVfo->Band];
+#ifdef ENABLE_AM_FIX
+    // The AM servo attenuates the front end on strong carriers: add the
+    // attenuation back, otherwise every strong aircraft reads ~-89 dBm.
+    if (gRxVfo->Modulation == MODULATION_AM && AM_fix_isEnabled())
+        rssi_dBm -= AM_fix_GetGain_dB();
+#endif
 
     // IARU VHF/UHF S-meter: S9 = -93 dBm, 1 S-unit = 6 dB
     uint8_t s_level    = 0;

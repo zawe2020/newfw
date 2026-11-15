@@ -71,7 +71,6 @@ static int16_t  gateTicks    = 0;       // hold accumulator
 static uint16_t noiseFloor   = 0;       // completed rolling-window RSSI min
 static uint16_t winMin       = 0xFFFF;  // current window min
 static uint8_t  winCount     = 0;       // window countdown (10 ms ticks)
-static uint16_t reg48Backup  = 0;       // REG_48 to restore on open
 
 void AM_fix_init(void)
 {
@@ -102,19 +101,12 @@ void AM_fix_apply_gain(void)
     BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
 }
 
-// Mute/unmute the RX audio path via REG_48 (restore preserves the volume set)
+// Mute/unmute the RX audio path (REG_48 AF level, via the driver's mute flag)
 void AM_fix_mute_audio(bool mute)
 {
     if (mute == gateClosed) return;
     gateClosed = mute;
-    if (mute) {
-        reg48Backup = BK4819_ReadRegister(BK4819_REG_48);
-        BK4819_WriteRegister(BK4819_REG_48, 0x0000);
-    } else {
-        if (reg48Backup != 0) BK4819_WriteRegister(BK4819_REG_48, reg48Backup);
-        else                  BK4819_SetRxAudioGain();
-        reg48Backup = 0;
-    }
+    BK4819_SetRxAudioMute(mute);
 }
 
 // Rolling noise-floor tracking + RSSI-gated mute for weak/far AM audio.
@@ -171,13 +163,16 @@ static void AM_fix_noise_gate(uint16_t rssiNorm)
 
 void AM_fix_enable(bool on)
 {
+    const bool wasEnabled = enabled;
     enabled = on;
-    if (gateClosed) {
-        // (re)configuring the demodulator: never leave the audio muted by a
-        // stale gate (e.g. entering the spectrum, which has no gate tick)
+    // Leaving AM, or entering it fresh: never carry a stale mute over. While
+    // AM stays on (RADIO_SetModulation on every squelch open) the gate keeps
+    // its state, otherwise each chip-squelch flutter on a far, weak carrier
+    // would play a burst of hiss before the gate closes again.
+    if (gateClosed && (!on || !wasEnabled)) {
         AM_fix_mute_audio(false);
+        gateTicks = 0;
     }
-    gateTicks = 0;
     if (on) {
         // Disable the chip AGC in AM and force the software-servo gain table
         // entry so the first 10ms tick starts from a sane gain.

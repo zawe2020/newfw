@@ -16,6 +16,9 @@
 #include "app/spectrum.h"
 #include "app/close_call.h"
 #include "misc.h"
+#ifdef ENABLE_AM_FIX
+#include "driver/am_fix.h"
+#endif
 
 #if defined(ENABLE_UART) || defined(ENABLE_USB)
 #include "app/uart.h"
@@ -72,7 +75,7 @@ static KeyboardState kbd = {KEY_INVALID, KEY_INVALID, 0};
 static bool menuKeyPendingShort = false;
 static bool menuKeyLongHandled = false;
 
-static uint32_t blacklistFreqs[16];      // SIDE1-blocked frequencies (10 Hz units)
+static uint32_t blacklistFreqs[32];      // SIDE1-blocked frequencies (10 Hz units)
 static uint8_t  blacklistFreqsCount = 0;
 
 const char *const bwOptions[] = {"25", "12.5", "6.25"};
@@ -131,6 +134,16 @@ static uint8_t renderPage = 0;
 // threshold that would cause an audible "tac" if tied to the sweep rate.
 static uint16_t renderTimer = 0;
 #define RENDER_PERIOD_TICKS 20
+
+// Several sweep steps per Tick(): keyboard poll, one LCD page and the render
+// timer then run once per SCAN_STEPS_PER_TICK measurements instead of once
+// per measurement, which speeds up large sweeps (airband: 760 steps).
+#define SCAN_STEPS_PER_TICK 4
+
+// Measured duration of the last completed full sweep (shown on the status
+// row), in ms. 0 = not measured yet.
+static uint32_t sweepStartTick = 0;
+static uint16_t lastSweepMs    = 0;
 
 // Disabling automatic DbMax and squelch trigger settings
 static bool manualSetFlag = false;
@@ -212,11 +225,29 @@ typedef struct
     uint8_t  listenBw;
 } SpectrumPreset_t;
 
+// Upper end stops at 136.675: 136.700-136.975 MHz is the ACARS/VDL2 data
+// segment (buzzing/beeping, never voice).
 static const SpectrumPreset_t presetAirband = {
-    11800000u, 13697500u, "AIRBAND", S_STEP_25_0kHz, MODULATION_AM, BK4819_FILTER_BW_WIDE};
+    11800000u, 13667500u, "AIRBAND", S_STEP_25_0kHz, MODULATION_AM, BK4819_FILTER_BW_WIDE};
 static const SpectrumPreset_t presetPmr = {
     44600625u, 44619375u, "PMR446", S_STEP_12_5kHz, MODULATION_FM, BK4819_FILTER_BW_NARROW};
 static const SpectrumPreset_t *activePreset = 0;
+
+// ACARS data channels inside the voice part of the airband (Europe/global):
+// pre-blocked in the AIRBAND preset so the scan never stops on data bursts.
+static const uint32_t airbandDataFreqs[] = {
+    13152500u, 13155000u, 13172500u, 13182500u,
+};
+
+// Steady-carrier detector (AM listening): a voice carrier's RSSI moves with
+// the modulation; an internal birdie (heard as a pure tone or plain hiss) or
+// a data/interference carrier sits dead flat. If the RSSI spread over
+// STEADY_TICKS listen ticks (~3 s) stays within STEADY_SPREAD raw units, the
+// frequency is blocked for the session and the scan moves on.
+#define STEADY_TICKS   9
+#define STEADY_SPREAD  3    // 1.5 dB
+static uint16_t steadyMin = 0xFFFF, steadyMax = 0;
+static uint8_t  steadyCount = 0;
 static const SpectrumPreset_t *requestedPreset = 0;
 
 static uint16_t scanChannel = 0;        // current MR channel during the sweep
@@ -803,6 +834,9 @@ static void ToggleRX(bool on)
     if (on)
     {
         listenLowCount = 0;
+        steadyMin = 0xFFFF;
+        steadyMax = 0;
+        steadyCount = 0;
         // Seed with the RSSI that opened the squelch so the very first measure
         // can already detect an abrupt drop (quick-PTT case where the operator
         // released before listen was actually engaged).
@@ -931,6 +965,7 @@ static void LoadScanBands()
 static void InitScanPosition()
 {
     ResetScanStats();
+    sweepStartTick = gGlobalSysTickCounter;
 
     // Every sweep (including the one after a release) runs in the modulation
     // the scan was started with; TuneToPeak() switches to the locked
@@ -1905,12 +1940,26 @@ static void ShowChannelName(uint32_t f)
             snprintf(contextName, sizeof(contextName), "%s", bandNames[band]);
     }
 
+    uint8_t nameEnd = 24;
     if (contextName[0] != 0)
     {
         // Same centering the small-font helper applies for Start < End.
         uint8_t len = (uint8_t)strlen(contextName);
         uint8_t x = (uint8_t)(((128 - (int)len * 7) + 1) / 2);
         UI_PrintStringSmallBufferNormal(contextName, gStatusLine + x);
+        nameEnd = (uint8_t)(x + len * 7);
+    }
+
+    // Last full sweep time, right of the name (only when it fits).
+    if (lastSweepMs != 0 && nameEnd <= 94)
+    {
+        char t[8];
+        if (lastSweepMs < 1000)
+            sprintf(t, "%ums", (unsigned)lastSweepMs);
+        else
+            sprintf(t, "%u.%us", (unsigned)(lastSweepMs / 1000),
+                    (unsigned)((lastSweepMs % 1000) / 100));
+        GUI_DisplaySmallest(t, 96, 1, true, true);
     }
 
     ST7565_BlitStatusLine();
@@ -2646,6 +2695,14 @@ static void FinalizeCompletedSweep()
         settings.dbMax = newMax;
     }
 
+    // Sweep timing (10 ms systick). Sweeps interrupted by listening never get
+    // here, so the value is the pure sweep time.
+    {
+        const uint32_t ms = (gGlobalSysTickCounter - sweepStartTick) * 10u;
+        lastSweepMs = (ms > 65000u) ? 65000u : (uint16_t)ms;
+        redrawStatus = true;
+    }
+
     // Next full sweep starts from the opposite side to avoid directional bias.
     scanStartFromLeft = !scanStartFromLeft;
     newScanStart = true;
@@ -2808,6 +2865,25 @@ static void UpdateListening()
     }
     listenPrevRssi = scanInfo.rssi;
 
+    // AM: drop dead-flat carriers (birdies, data, interference) - see above.
+    if (!monitorMode && settings.modulationType == MODULATION_AM &&
+        currentState == SPECTRUM && scanInfo.rssi != 0)
+    {
+        if (scanInfo.rssi < steadyMin) steadyMin = scanInfo.rssi;
+        if (scanInfo.rssi > steadyMax) steadyMax = scanInfo.rssi;
+        if (++steadyCount >= STEADY_TICKS)
+        {
+            if ((uint16_t)(steadyMax - steadyMin) <= STEADY_SPREAD)
+            {
+                Blacklist();   // blocks peak.f, releases RX, restarts sweep
+                return;
+            }
+            steadyMin   = scanInfo.rssi;
+            steadyMax   = scanInfo.rssi;
+            steadyCount = 1;
+        }
+    }
+
     // Stock KA52M noise gate (NOISE LVL 48): a lock parked on demodulated
     // static is not a voice carrier. After ~1 s of continuous noise the scan
     // releases instead of holding the channel until a manual SKIP. AM is
@@ -2920,7 +2996,14 @@ static void Tick()
     {
         if (currentState == SPECTRUM)
         {
-            UpdateScan();
+            for (uint8_t n = 0; n < SCAN_STEPS_PER_TICK; n++)
+            {
+                UpdateScan();
+                // stop the burst on anything that needs the outer loop:
+                // a lock (listen), a finished sweep (re-init), a mode change
+                if (isListening || newScanStart || currentState != SPECTRUM)
+                    break;
+            }
         }
         else if (currentState == STILL)
         {
@@ -2958,6 +3041,12 @@ void APP_RunSpectrum()
 {
     settings.backlightState = gEeprom.BACKLIGHT_TIME == 0 ? false : true;
 
+#ifdef ENABLE_AM_FIX
+    // The spectrum has its own squelch and never runs the AM gate tick: start
+    // with the main-screen AM gate open, or AM listening here would be silent.
+    AM_fix_mute_audio(false);
+#endif
+
     // TX here coz it always? set to active VFO
     vfo = gEeprom.TX_VFO;
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
@@ -2971,6 +3060,7 @@ void APP_RunSpectrum()
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
     blacklistFreqsCount = 0;
     bandMenuOpen = false;
+    lastSweepMs = 0;
     // No stale gate from the EEPROM: the first sweep must learn the noise
     // floor before anything can open (prevents an instant noise-open).
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
@@ -2996,6 +3086,11 @@ void APP_RunSpectrum()
         scanBandIndex = 0;
         settings.scanStepIndex = activePreset->stepIdx;
         settings.listenBw      = activePreset->listenBw;
+        if (activePreset == &presetAirband)
+        {
+            for (uint8_t k = 0; k < ARRAY_SIZE(airbandDataFreqs); k++)
+                blacklistFreqs[blacklistFreqsCount++] = airbandDataFreqs[k];
+        }
     }
     else if (scanSource == SCAN_SRC_BANDS)
     {

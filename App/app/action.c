@@ -242,7 +242,9 @@ void ACTION_Wn(void)
 
     if (pVfo->Modulation == MODULATION_AM)
     {
-        BK4819_SetFilterBandwidth(BK4819_FILTER_BW_AM, true);
+        // same rule as RADIO_SetupRegisters (airband always on the wide AM
+        // filter) so the toggle no longer leaves a different filter active
+        BK4819_SetFilterBandwidth(RADIO_GetAMFilterBandwidth(pVfo), true);
         return;
     }
 

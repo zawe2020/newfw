@@ -765,6 +765,10 @@ void RADIO_SetModulation(ModulationMode_t modulation)
             BK4819_WriteRegister(0x2B, gSetting_rx_hpf ? 0x0000 : 0x0400); // FAGCI: HP filter (KA52M RxHPF toggle), LP on, de-emph on
             BK4819_WriteRegister(0x2F, 0x9990); // FAGCI: AM filter
             AUDIO_ApplyAMProfile(gSetting_set_audio_am);
+            // The profile rewrites REG_2B: re-apply the user's RX HPF choice
+            // (bit 10 = 300 Hz high-pass OFF), which it used to wipe out.
+            BK4819_WriteRegister(0x2B, (BK4819_ReadRegister(0x2B) & ~0x0400u) |
+                                       (gSetting_rx_hpf ? 0x0000u : 0x0400u));
             BK4819_SetFilterBandwidth(RADIO_GetAMFilterBandwidth(gRxVfo), true);
             break;
         }
