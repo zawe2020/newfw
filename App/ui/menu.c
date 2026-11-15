@@ -622,7 +622,7 @@ void UI_DisplayMenu(void)
                 strcpy(String, "OFF");
             }
             else if (gSubMenuSelection >= 1 && gSubMenuSelection <= MR_CHANNELS_LIST) {
-                char cleanName[10];
+                char cleanName[11];
                 const char *rawName = gListName[gSubMenuSelection - 1];
                 
                 uint8_t i;

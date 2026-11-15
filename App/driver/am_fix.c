@@ -172,10 +172,12 @@ static void AM_fix_noise_gate(uint16_t rssiNorm)
 void AM_fix_enable(bool on)
 {
     enabled = on;
-    if (!on && gateClosed) {
-        // leaving AM with the gate shut: never leave the audio muted
+    if (gateClosed) {
+        // (re)configuring the demodulator: never leave the audio muted by a
+        // stale gate (e.g. entering the spectrum, which has no gate tick)
         AM_fix_mute_audio(false);
     }
+    gateTicks = 0;
     if (on) {
         // Disable the chip AGC in AM and force the software-servo gain table
         // entry so the first 10ms tick starts from a sane gain.

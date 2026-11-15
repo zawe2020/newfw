@@ -521,7 +521,7 @@ static void MAIN_Key_EXIT(bool bKeyPressed, bool bKeyHeld)
 char    gScreenLightBanner[16] = "";
 uint8_t gScreenLightBannerTicks = 0;
 
-#define QUICK_MENU_ITEMS   9
+#define QUICK_MENU_ITEMS   11
 #define QUICK_MENU_VISIBLE 6
 
 // Returns true when the user picked ADVANCED: the caller then opens the real
@@ -530,6 +530,8 @@ uint8_t gScreenLightBannerTicks = 0;
 static bool MAIN_QuickMenu(void)
 {
     static const char *const labels[QUICK_MENU_ITEMS] = {
+        "AIRBAND SCAN",
+        "PMR446 SCAN",
         "CHANNEL SCAN",
         "BAND SCAN",
         "RANGE SCAN",
@@ -613,6 +615,21 @@ static bool MAIN_QuickMenu(void)
 
     switch (sel) {
         case 0:
+            APP_RunAirbandSpectrum();
+            break;
+        case 1:
+            APP_RunPmrSpectrum();
+            break;
+        default:
+            break;
+    }
+    if (sel >= 2)
+        sel = (uint8_t)(sel - 2);
+    else
+        goto quick_done;
+
+    switch (sel) {
+        case 0:
             // CHANNEL SCAN: sweep the memory channels of the active list.
             SPECTRUM_SetScanSource(1);
             APP_RunSpectrum();
@@ -660,6 +677,7 @@ static bool MAIN_QuickMenu(void)
             return true;
     }
 
+quick_done:
     gUpdateStatus = true;
     return false;
 }

@@ -199,6 +199,26 @@ static uint8_t bandMenuSel  = 0;
 static uint8_t scanBandCount = 0;
 static uint8_t scanBandIndex = 0;
 
+// Fixed-band presets (Quick Menu AIRBAND / PMR446): one built-in band entry
+// swept with its own step, demodulation and listen filter. The user's saved
+// spectrum step/filter are left untouched (see SaveSettings).
+typedef struct
+{
+    uint32_t start;
+    uint32_t stop;
+    char     name[12];
+    uint8_t  stepIdx;
+    uint8_t  modulation;
+    uint8_t  listenBw;
+} SpectrumPreset_t;
+
+static const SpectrumPreset_t presetAirband = {
+    11800000u, 13697500u, "AIRBAND", S_STEP_25_0kHz, MODULATION_AM, BK4819_FILTER_BW_WIDE};
+static const SpectrumPreset_t presetPmr = {
+    44600625u, 44619375u, "PMR446", S_STEP_12_5kHz, MODULATION_FM, BK4819_FILTER_BW_NARROW};
+static const SpectrumPreset_t *activePreset = 0;
+static const SpectrumPreset_t *requestedPreset = 0;
+
 static uint16_t scanChannel = 0;        // current MR channel during the sweep
 static uint16_t scanChannelFirst = 0;
 static uint16_t scanChannelLast = 0;
@@ -293,7 +313,9 @@ static void SaveSettings()
     PY25Q16_ReadBuffer(0x00A148, Data, sizeof(Data));
 
     // Data[0]: scanStepIndex (7:4), stepsCount (3:2), listenBw (1:0)
-    Data[0] = (settings.scanStepIndex << 4) | (settings.stepsCount << 2) | settings.listenBw;
+    // A fixed-band preset forces its own step/filter: keep the user's values.
+    if (!activePreset)
+        Data[0] = (settings.scanStepIndex << 4) | (settings.stepsCount << 2) | settings.listenBw;
 
     // Data[1]: manualSetFlag (0), autoSensitivity (2:1)
     Data[1] = (manualSetFlag & 0x01) | ((autoSensitivity & 0x03) << 1);
@@ -2962,6 +2984,19 @@ void APP_RunSpectrum()
         if (scanChannelCount == 0)
             scanSource = SCAN_SRC_RANGE;   // nothing to scan — fall back
     }
+    activePreset = requestedPreset;
+    requestedPreset = 0;
+    if (activePreset)
+    {
+        scanSource = SCAN_SRC_BANDS;
+        scanBands[0].start = activePreset->start;
+        scanBands[0].stop  = activePreset->stop;
+        memcpy(scanBands[0].name, activePreset->name, sizeof(scanBands[0].name));
+        scanBandCount = 1;
+        scanBandIndex = 0;
+        settings.scanStepIndex = activePreset->stepIdx;
+        settings.listenBw      = activePreset->listenBw;
+    }
     else if (scanSource == SCAN_SRC_BANDS)
     {
         LoadScanBands();
@@ -3005,7 +3040,8 @@ void APP_RunSpectrum()
     scanStartFromLeft = true;
 
     ToggleRX(true), ToggleRX(false); // hack to prevent noise when squelch off
-    RADIO_SetModulation(settings.modulationType = gTxVfo->Modulation);
+    RADIO_SetModulation(settings.modulationType =
+        activePreset ? (ModulationMode_t)activePreset->modulation : gTxVfo->Modulation);
     scanBaseModulation = settings.modulationType;
 
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
@@ -3040,6 +3076,22 @@ void APP_RunSpectrum()
     }
 
     BACKLIGHT_TurnOn();
+}
+
+// Quick Menu: whole civil airband 118-137 MHz, AM, 25 kHz raster.
+void APP_RunAirbandSpectrum(void)
+{
+    requestedPreset = &presetAirband;
+    APP_RunSpectrum();
+    activePreset = 0;
+}
+
+// Quick Menu: the 16 PMR446 channels, narrow FM.
+void APP_RunPmrSpectrum(void)
+{
+    requestedPreset = &presetPmr;
+    APP_RunSpectrum();
+    activePreset = 0;
 }
 
 void APP_RunSatcomSpectrum(void)
