@@ -3,6 +3,7 @@
 #include "bk4819-regs.h"
 #include "radio.h"
 #include "functions.h"
+#include "settings.h"
 
 // Software AM AGC ("am_fix"): the BK4819 is an FM chip and its built-in AGC
 // misbehaves in AM, causing weak-signal AM (airband) to be lost and strong
@@ -37,12 +38,25 @@ static const t_gain_table gain_table[] = {
 // Never attenuate the front end below this gain (guards against collapse).
 #define AM_FIX_MIN_GAIN_DB (-40)
 
-// Noise gate: mute the AF output when the smoothed RSSI falls back into the
-// rolling noise floor for this many 10 ms ticks (kills the static hiss of far
-// airband carriers). Margins in RSSI counts (0.5 dB per count).
-#define AM_GATE_OPEN_MARGIN  20 // >10 dB above floor: open instantly
+// Noise gate: mute the AF output unless the carrier is (a) clearly above the
+// rolling noise floor AND (b) above an absolute level set by the SQL setting,
+// so far-away aircraft (weak, hissy carriers) stay muted and only nearby
+// traffic is heard. All levels are on the gain-normalised scale (RSSI as if
+// the front end were at 0 dB), otherwise the servo pulling a strong carrier
+// down to DESIRED_RSSI would look like "noise" to the gate.
+// Margins in RSSI counts (0.5 dB per count).
+#define AM_GATE_OPEN_MARGIN  20 // >10 dB above floor: open
 #define AM_GATE_CLOSE_MARGIN 12 // <6 dB above floor: start closing
-#define AM_GATE_HOLD_TICKS   25 // 250 ms below floor before muting
+#define AM_GATE_ABS_HYST      8 // 4 dB hysteresis on the absolute level
+#define AM_GATE_HOLD_TICKS   30 // 300 ms below threshold before muting
+#define AM_FLOOR_RISE         2 // floor may rise only 1 dB per 2 s window
+
+// Absolute open level (dBm) per SQL step: SQL1 -119 ... SQL5 -107 ... SQL9 -95.
+static int16_t AM_gate_abs_open(void)
+{
+    const int16_t dBm = (int16_t)(-122 + 3 * (int16_t)gEeprom.SQUELCH_LEVEL);
+    return (int16_t)((dBm + 160) * 2);
+}
 
 static uint8_t  gain_table_index       = 0;
 static uint8_t  gain_table_index_prev  = 0;
@@ -103,33 +117,54 @@ void AM_fix_mute_audio(bool mute)
     }
 }
 
-// Rolling 2 s noise-floor tracking + RSSI-gated mute for weak AM audio
-static void AM_fix_noise_gate(uint16_t rssiSmoothed)
+// Rolling noise-floor tracking + RSSI-gated mute for weak/far AM audio.
+// rssiNorm is gain-normalised (see AM_Fix_Process).
+static void AM_fix_noise_gate(uint16_t rssiNorm)
 {
-    // Window min: track the quietest 10 ms RSSI seen; commit as floor every 2 s.
-    if (rssiSmoothed < winMin) winMin = rssiSmoothed;
-    if (--winCount == 0) {
-        noiseFloor = (winMin == 0xFFFF) ? noiseFloor : winMin;
-        winMin     = 0xFFFF;
-        winCount   = 200;
+    // SQL 0 = squelch off: never mute (user wants to hear everything)
+    if (gEeprom.SQUELCH_LEVEL == 0) {
+        gateTicks = 0;
+        AM_fix_mute_audio(false);
+        return;
     }
-    if (noiseFloor == 0) return; // floor not yet measured
 
+    // Window min over 2 s. The floor drops instantly but may only creep up
+    // slowly, so a long transmission (ATIS, long ATC call) can never become
+    // the "floor" and get muted halfway through.
+    if (rssiNorm < winMin) winMin = rssiNorm;
+    if (winCount == 0 || --winCount == 0) {
+        if (winMin != 0xFFFF) {
+            if (noiseFloor == 0 || winMin <= noiseFloor)
+                noiseFloor = winMin;
+            else
+                noiseFloor = (uint16_t)(noiseFloor +
+                    ((winMin - noiseFloor) > AM_FLOOR_RISE ? AM_FLOOR_RISE : (winMin - noiseFloor)));
+        }
+        winMin   = 0xFFFF;
+        winCount = 200;
+    }
+
+    const int16_t absOpen  = AM_gate_abs_open();
+    const int16_t absClose = (int16_t)(absOpen - AM_GATE_ABS_HYST);
+    int16_t openLvl  = absOpen;
+    int16_t closeLvl = absClose;
+    if (noiseFloor != 0) {
+        if ((int16_t)(noiseFloor + AM_GATE_OPEN_MARGIN)  > openLvl)  openLvl  = (int16_t)(noiseFloor + AM_GATE_OPEN_MARGIN);
+        if ((int16_t)(noiseFloor + AM_GATE_CLOSE_MARGIN) > closeLvl) closeLvl = (int16_t)(noiseFloor + AM_GATE_CLOSE_MARGIN);
+    }
+
+    const int16_t r = (int16_t)rssiNorm;
     if (gateClosed) {
-        // Re-open as soon as carrier/noise rises clearly above the floor
-        if ((int16_t)rssiSmoothed >= (int16_t)(noiseFloor + AM_GATE_OPEN_MARGIN)) {
+        if (r >= openLvl) {
             gateTicks = 0;
             AM_fix_mute_audio(false);
         }
     } else {
-        if ((int16_t)rssiSmoothed >= (int16_t)(noiseFloor + AM_GATE_OPEN_MARGIN)) {
-            gateTicks = 0; // strong carrier stays open
-        } else if ((int16_t)rssiSmoothed < (int16_t)(noiseFloor + AM_GATE_CLOSE_MARGIN)) {
-            if (++gateTicks >= AM_GATE_HOLD_TICKS) AM_fix_mute_audio(true);
-        } else {
-            // uncomfortable zone: decay hold slowly, do not close
-            if (gateTicks > 0) gateTicks--;
-            else AM_fix_mute_audio(false);
+        if (r >= closeLvl) {
+            gateTicks = 0;              // carrier present: stay open
+        } else if (++gateTicks >= AM_GATE_HOLD_TICKS) {
+            gateTicks = 0;
+            AM_fix_mute_audio(true);
         }
     }
 }
@@ -137,6 +172,10 @@ static void AM_fix_noise_gate(uint16_t rssiSmoothed)
 void AM_fix_enable(bool on)
 {
     enabled = on;
+    if (!on && gateClosed) {
+        // leaving AM with the gate shut: never leave the audio muted
+        AM_fix_mute_audio(false);
+    }
     if (on) {
         // Disable the chip AGC in AM and force the software-servo gain table
         // entry so the first 10ms tick starts from a sane gain.
@@ -181,6 +220,11 @@ void AM_Fix_Process(uint32_t freq)
     if (freq != lastFreq) {
         lastFreq = freq;
         AM_fix_reset();
+        // new channel: its noise floor is unknown, relearn it
+        noiseFloor = 0;
+        winMin     = 0xFFFF;
+        winCount   = 200;
+        gateTicks  = 0;
     }
 
     uint16_t new_rssi = BK4819_GetRSSI();
@@ -235,5 +279,10 @@ void AM_Fix_Process(uint32_t freq)
     gain_table_index_prev = gain_table_index;
     BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
 
-    AM_fix_noise_gate(rssi);
+    // Gate on the gain-normalised level (1 dB = 2 counts); `rssi` was read
+    // with the previous gain, so normalise with the gain that was active.
+    int32_t norm = (int32_t)rssi - (int32_t)currentGain * 2;
+    if (norm < 0)   norm = 0;
+    if (norm > 511) norm = 511;
+    AM_fix_noise_gate((uint16_t)norm);
 }

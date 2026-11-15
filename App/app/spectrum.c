@@ -2797,6 +2797,12 @@ static void UpdateListening()
     if (!noiseHigh)
         noiseHighCount = 0;
 
+    // FM (PMR446 etc.): mute the speaker right away while the chip reports
+    // static, instead of playing ~1 s of hiss before the release below.
+    // Monitor mode keeps the audio open on purpose.
+    if (!monitorMode && settings.modulationType == MODULATION_FM)
+        ToggleAudio(!noiseHigh);
+
     bool keepListening = monitorMode;
     if (!keepListening)
     {
