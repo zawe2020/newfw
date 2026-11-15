@@ -82,7 +82,7 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 #define CC_MIN_LISTEN_MS        500     // minimum hold once locked
 #define CC_MAX_LISTEN_MS        120000u // audible carrier: release after 2 min (stuck carrier)
 #define CC_UNLOCK_FADE          5       // weak 20 ms slices before releasing
-#define CC_RELEASE_DWELL_MS     700     // carrier must be gone this long before release
+#define CC_RELEASE_DWELL_MS     2500    // hang time: wait (muted) this long for a reply
 #define CC_RELEASE_MARGIN       6       // 0.5 dB units below the gate = "gone"
 #define CC_TONE_PEEK_MS         100     // detector settle before the first tone poll of a lock
 #define CC_THRESH_SAVE_DELAY_MS 1000    // idle time after a UP/DOWN press before
@@ -296,6 +296,9 @@ static uint16_t ccThrHintMs    = 0;     // transient "DSQL: n" overlay timer
 static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKIP/BLOCK)
 static uint16_t ccHintMs       = 0;     // transient message timer
 static uint16_t ccSilentMs     = 0;
+static uint16_t ccRssiAvg      = 0;     // smoothed level while holding
+static bool     ccFmQuiet      = false; // FM noise meter says "carrier"
+static bool     ccAudioOn      = false; // soft-squelch speaker state
 // Steady-carrier detector while holding: a voice carrier's level moves with
 // the modulation every few ms; a birdie / data / interference carrier
 // (heard as a tone or plain hiss) stays flat. Flat for CC_STEADY_MS -> block
@@ -861,7 +864,8 @@ static void CC_RestartCounter(void)
     // invisible under ALL/VHF+UHF.
     uint8_t gateIndex = CC_PresetSlowGate(ccPreset);
     if (CC_PresetSpansBoth(ccPreset) && !ccFirstUHF)
-        gateIndex = 3u; // 1.6 s on the VHF pass
+        gateIndex = 2u; // 0.8 s on the VHF pass (was 1.6 s: UHF/PMR then
+                        // waited >3 s for its turn; nearby carriers are strong)
     CC_SetFrequencyScanGate(gateIndex);
 
     SYSTEM_DelayMs(10);
@@ -1094,8 +1098,28 @@ static bool CC_Verify(uint32_t *pf, uint16_t preRssi)
 
 // Shared lock path used by both discovery engines (hardware counter and the
 // tuned RSSI sweep) once a candidate frequency has passed CC_Verify.
+// Snap a counter capture onto the channel raster when it is close (<=1.5 kHz).
+// The counter measures a carrier WHILE it is modulated, so an FM voice signal
+// can read a few hundred Hz to ~1-2 kHz off its channel; a narrow-FM receiver
+// that far off-centre sounds distorted. Real transmitters sit on a raster:
+//   airband: 8.33 kHz grid (25 kHz / 3, also covers 25 kHz channels)
+//   others : 6.25 kHz grid (covers 12.5 / 25 kHz and PMR446 .00625 offsets)
+static uint32_t CC_SnapToRaster(uint32_t f)
+{
+    uint32_t snapped;
+    if (CC_IsAirbandForFreq(f)) {
+        const uint32_t n = (f * 3u + 1250u) / 2500u;      // 25 kHz/3 steps
+        snapped = (n * 2500u + 1u) / 3u;
+    } else {
+        snapped = ((f + 312u) / 625u) * 625u;            // 6.25 kHz steps
+    }
+    const uint32_t d = (snapped > f) ? snapped - f : f - snapped;
+    return (d <= 150u) ? snapped : f;
+}
+
 static void CC_LockOn(uint32_t freq)
 {
+    freq = CC_SnapToRaster(freq);
     ccFoundFreq = freq;
     ccKnownGood = freq;
     ccSeenFreq  = 0;
@@ -1111,6 +1135,9 @@ static void CC_LockOn(uint32_t freq)
     ccSteadyMin = 0xFFFF;
     ccSteadyMax = 0;
     ccSteadyMs  = 0;
+    ccRssiAvg   = 0;
+    ccFmQuiet   = true;      // just verified: start open
+    ccAudioOn   = true;      // CC_OpenAudio below enables the path
     // A captured signal is an event: wake the screen to full and restart the
     // idle timer, exactly like a key press. After it ends the 30 s auto-dim runs.
     // Always-on (level 3) is the user's explicit choice and is left untouched.
@@ -1612,64 +1639,93 @@ static void CC_Render(void)
     char line[24];
     UI_DisplayClear();
 
-    if (ccDimLevel == 3) CC_PrintSmallBoldRight("ON", 128);
 
     const char *presetName = ccPresets[ccPreset].name;
-    if (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount) {
+    const bool browsing = (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount);
+
+    // ---- Row 0: band (left) + state (right, bold) ------------------------
+    if (browsing) {
         CC_FormatFreq(line, sizeof(line), ccDiscovery[ccDiscoveryView - 1]);
         snprintf(line + strlen(line), sizeof(line) - strlen(line), "  %u/%u",
                  (unsigned)ccDiscoveryView, (unsigned)ccDiscoveryCount);
         UI_PrintStringSmallNormal(line, 0, 0, 0);
     } else {
-        // "RX NOW" while actually tuned/listening; "SEEN" when we are only
-        // showing a detected-but-not-listenable carrier.
+        UI_PrintStringSmallNormal(presetName, 0, 0, 0);
+        //  RX   = someone is talking (speaker open)
+        //  WAIT = over ended, holding (muted) for the reply
+        //  WEAK = carrier there but too weak to hear (AM gate)
+        //  SEEN = detected, not strong enough to lock
+        //  SCAN = searching
         const char *st;
-        if (ccLocked)            st = "RX NOW";
+        if (ccLocked)             st = (ccGoneMs > 0) ? "WAIT" : (ccSilentMs > 0) ? "WEAK" : "RX";
         else if (ccSeenFreq != 0) st = "SEEN";
-        else                     st = "SCANNING";
-        snprintf(line, sizeof(line), "%s  %s", presetName, st);
-        UI_PrintStringSmallNormal(line, 0, 0, 0);
+        else                      st = "SCAN";
+        CC_PrintSmallBoldRight(st, 128);
+        if (ccDimLevel == 3)   // backlight forced always-on (F key)
+            UI_PrintStringSmallNormal("*", 80, 0, 0);
     }
 
-    // Live frequency line: a lock shows its tuned frequency; otherwise the
-    // last hit the counter reported stays on screen until a new one replaces
-    // it, so the display always shows what the scanner last saw instead of a
-    // placeholder.
+    // ---- Rows 2-3: big frequency ----------------------------------------
     uint32_t shown;
-    if (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount) {
-        shown = ccDiscovery[ccDiscoveryView - 1];
-    } else if (ccLocked) {
-        shown = ccFoundFreq;
-    } else {
-        shown = (ccLastHitFreq != 0) ? ccLastHitFreq : ccSeenFreq;
-    }
+    if (browsing)       shown = ccDiscovery[ccDiscoveryView - 1];
+    else if (ccLocked)  shown = ccFoundFreq;
+    else                shown = (ccLastHitFreq != 0) ? ccLastHitFreq : ccSeenFreq;
     if (shown != 0) {
         char freqLine[16];
         CC_FormatFreq(freqLine, sizeof(freqLine), shown);
-        UI_DisplayFrequency(freqLine, 0, 2, false);   // big digits on rows 2 and 3
+        UI_DisplayFrequency(freqLine, 0, 2, false);
     } else {
-        // Nothing detected yet.
         UI_PrintStringSmallNormal("SCANNING...", 0, 0, 2);
     }
 
-    // Row 4 replaces the old "MHz" label with the ACTUAL dBm the radio sees
-    // right now (live REG_67 sample; the discovery list keeps its own value).
+    // ---- Row 4: dBm + signal bar -----------------------------------------
     uint16_t shownRssi = 0;
-    if (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount) {
-        shownRssi = ccDiscoveryRssi[ccDiscoveryView - 1];
-    } else if (ccLocked) {
-        shownRssi = ccRssi;
-    } else {
-        shownRssi = ccLiveRssi;
-    }
+    if (browsing)       shownRssi = ccDiscoveryRssi[ccDiscoveryView - 1];
+    else if (ccLocked)  shownRssi = ccRssiAvg ? ccRssiAvg : ccRssi;
+    else                shownRssi = ccLiveRssi;
     if (shownRssi != 0) {
-        snprintf(line, sizeof(line), "%ddBm", (int)((shownRssi >> 1) - 160));
-        UI_PrintStringSmallNormal(line, 0, 0, 4);     // signal strength on row 4
+        const int dbm = (int)(shownRssi >> 1) - 160;
+        snprintf(line, sizeof(line), "%ddBm", dbm);
+        UI_PrintStringSmallNormal(line, 0, 0, 4);
+        // bar: -130 dBm (empty) .. -50 dBm (full) over x = 50..127
+        int w = (dbm + 130) * 77 / 80;
+        if (w < 0) w = 0;
+        if (w > 77) w = 77;
+        for (int x = 0; x < w; x++)
+            gFrameBuffer[4][50 + x] = (x % 3 == 2) ? 0x00 : 0x3C;
     }
 
-    // Row 5 shows a transient SKIP/BLOCK/LOGGED hint.
+    // ---- Row 5: hint, or what we are hearing -----------------------------
     if (ccHintMs > 0 && ccHintMsg) {
         UI_PrintStringSmallNormal((char *)ccHintMsg, 0, 0, 5);
+    } else if (ccLocked && !browsing) {
+        char id[16] = "";
+        const uint32_t f = ccFoundFreq;
+        if (CC_IsAirbandForFreq(f)) {
+            snprintf(id, sizeof(id), "AIR AM");
+        } else if (f >= 44600000u && f <= 44620000u) {
+            // PMR446: 446.00625 + n * 12.5 kHz
+            const int32_t d = (int32_t)f - 44600625;
+            const int32_t n = (d + 625) / 1250;
+            if (n >= 0 && n < 16) snprintf(id, sizeof(id), "PMR %d", (int)n + 1);
+            else                  snprintf(id, sizeof(id), "PMR FM");
+        } else {
+            snprintf(id, sizeof(id), "FM");
+        }
+        // tone found during the hold
+        if (ccToneType == CC_LOG_TONE_CTCSS && ccToneCode < 50) {
+            const uint16_t t = CTCSS_Options[ccToneCode];
+            snprintf(id + strlen(id), sizeof(id) - strlen(id), " %u.%u",
+                     (unsigned)(t / 10), (unsigned)(t % 10));
+        } else if (ccToneType == CC_LOG_TONE_DCS && ccToneCode < 104) {
+            snprintf(id + strlen(id), sizeof(id) - strlen(id), " D%03o",
+                     (unsigned)DCS_Options[ccToneCode]);
+        }
+        UI_PrintStringSmallNormal(id, 0, 0, 5);
+        // hold time, right aligned
+        snprintf(line, sizeof(line), "%lus", (unsigned long)(ccLockMs / 1000u));
+        const uint8_t w = (uint8_t)(strlen(line) * 7);
+        UI_PrintStringSmallNormal(line, (uint8_t)(128 - w), 0, 5);
     }
 
     // Row 6 (bottom) always shows the current DynSQL capture threshold, like
@@ -2237,7 +2293,13 @@ void APP_RunCloseCall(void)
 
             // Flat carrier (tone / hiss / data) -> not a voice: block & move on.
             // AM only: an FM carrier is constant-envelope, voice or not.
-            if (CC_IsAirbandForFreq(ccFoundFreq) && ccLockMs > 300u && rssi != 0) {
+            // Only measured while the carrier is on (ccGoneMs == 0): during the
+            // hang time after an over there is just noise, never block on that.
+            if (ccGoneMs != 0) {
+                ccSteadyMin = 0xFFFF;
+                ccSteadyMax = 0;
+                ccSteadyMs  = 0;
+            } else if (CC_IsAirbandForFreq(ccFoundFreq) && ccLockMs > 300u && rssi != 0) {
                 if (rssi < ccSteadyMin) ccSteadyMin = rssi;
                 if (rssi > ccSteadyMax) ccSteadyMax = rssi;
                 ccSteadyMs += 20;
@@ -2261,26 +2323,51 @@ void APP_RunCloseCall(void)
                 }
             }
 
-            // "Gone" = the carrier has dropped CC_RELEASE_MARGIN below the
-            // DynSQL gate (baseline + offset for the current context).
-            const uint16_t relGate = CC_GateRssi(CC_IsAirbandForFreq(ccFoundFreq));
-            const uint16_t goneFloor = (relGate > (uint16_t)(CC_RELEASE_MARGIN * 2))
-                                           ? (uint16_t)(relGate - (CC_RELEASE_MARGIN * 2))
-                                           : 0;
-            const bool gone = (relGate != 0) && (rssi < goneFloor);
+            // ---- Is someone transmitting? --------------------------------
+            // Smoothed level (~80 ms) so single noise spikes neither hold the
+            // lock nor drop it.
+            const bool air = CC_IsAirbandForFreq(ccFoundFreq);
+            ccRssiAvg = ccRssiAvg ? (uint16_t)((ccRssiAvg * 3u + rssi) / 4u) : rssi;
 
-            // "Silent" = carrier gone OR (airband: the AM noise gate has muted
-            // the audio). An inaudible hold is worthless: after
-            // CC_SILENT_RELEASE_MS of silence the lock is dropped and scanning
-            // resumes (same skip-suppression as the hard cap so a persistently
-            // weak carrier cannot instantly re-lock and stall the screen).
-            bool audible = !gone;
-#ifdef ENABLE_AM_FIX
-            if (audible && CC_IsAirbandForFreq(ccFoundFreq) && !AM_fix_GateIsOpen()) {
-                audible = false;
+            // Close level: clearly above the tracked noise floor (half the
+            // DynSQL offset, at least 2 dB). The old "gate - 6 dB" sat BELOW
+            // the floor for D < 12, so plain noise counted as a carrier and
+            // the lock could sit on hiss for minutes.
+            const uint16_t nFloor  = air ? ccAirFloor : ccFmFloor;
+            const uint16_t dsql    = SPECTRUM_DynSqlDelta();
+            const uint16_t closeLv = nFloor ? (uint16_t)(nFloor + ((dsql / 2u) > 4u ? dsql / 2u : 4u)) : 0;
+            bool present = (closeLv == 0) || (ccRssiAvg >= closeLv);
+
+            if (!air) {
+                // FM: the chip's out-of-band noise meter is the real squelch
+                // signal (a carrier quiets the discriminator). Hysteresis
+                // 60/72 (0..127, lower = cleaner) - permissive enough for
+                // weak but readable stations.
+                const uint8_t noise = (uint8_t)(BK4819_ReadRegister(BK4819_REG_65) & 0x7F);
+                if (noise < 60)       ccFmQuiet = true;
+                else if (noise > 72)  ccFmQuiet = false;
+                present = ccFmQuiet || (CC_GateRssi(false) && ccRssiAvg >= CC_GateRssi(false));
             }
+            const bool gone = !present;
+
+            // Audible = carrier present AND (airband) the AM noise gate open.
+            bool audible = present;
+#ifdef ENABLE_AM_FIX
+            if (audible && air && !AM_fix_GateIsOpen())
+                audible = false;
 #endif
-            if (audible) {
+            // Soft squelch: speaker only while someone is actually on the air,
+            // so the hang time below waits for the reply in silence instead of
+            // playing hiss.
+            if (audible != ccAudioOn) {
+                ccAudioOn = audible;
+                if (audible) GPIO_EnableAudioPath(); else GPIO_DisableAudioPath();
+            }
+
+            // "Silent" = a carrier IS there but stays inaudible (far airband
+            // traffic below the AM gate). That case keeps the escalating skip
+            // window; a carrier that simply ended uses the plain hang release.
+            if (audible || gone) {
                 ccSilentMs = 0;
             } else if (ccSilentMs < 0xFFFFu) {
                 ccSilentMs += 20;
