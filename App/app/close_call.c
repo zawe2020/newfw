@@ -79,7 +79,7 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 // Configuration
 // ============================================================
 #define CC_MIN_LISTEN_MS        500     // minimum hold once locked
-#define CC_MAX_LISTEN_MS        5000    // never stay locked longer than this
+#define CC_MAX_LISTEN_MS        120000u // audible carrier: release after 2 min (stuck carrier)
 #define CC_UNLOCK_FADE          5       // weak 20 ms slices before releasing
 #define CC_RELEASE_DWELL_MS     700     // carrier must be gone this long before release
 #define CC_RELEASE_MARGIN       6       // 0.5 dB units below the gate = "gone"
@@ -273,7 +273,7 @@ static uint32_t ccFoundFreq   = 0;      // currently held frequency
 static uint32_t ccKnownGood   = 0;      // last verified frequency
 static uint16_t ccRssi        = 0;
 static bool     ccLocked      = false;
-static uint16_t ccLockMs      = 0;      // how long we have been holding
+static uint32_t ccLockMs      = 0;      // how long we have been holding
 static uint8_t  ccWeakSlices  = 0;
 
 static uint32_t ccBlocked[CC_MAX_BLOCKED];
@@ -917,19 +917,21 @@ static void CC_ArmScan(void)
 // scale). Adopt the first reading, then a slow IIR both ways. Floors freeze
 // while a carrier is locked (feeders only run in the scan path), so release
 // stays anchored to the scan-time noise.
-static void CC_AirFloorFeed(uint16_t rssi)
+// Noise-floor tracker: follows the noise down quickly but rises only very
+// slowly, so carriers sampled in the band cannot drag the floor (and with it
+// the capture gate) up and make the scanner deaf to weaker stations.
+static void CC_FloorTrack(uint16_t *pFloor, uint16_t rssi)
 {
     if (rssi == 0) return;
-    if (ccAirFloor == 0) ccAirFloor = rssi;
-    else ccAirFloor = (uint16_t)((ccAirFloor * 7u + rssi) / 8u);
+    if (*pFloor == 0) { *pFloor = rssi; return; }
+    if (rssi < *pFloor)
+        *pFloor = (uint16_t)((*pFloor * 3u + rssi) / 4u);
+    else
+        *pFloor = (uint16_t)((*pFloor * 31u + rssi + 31u) / 32u);
 }
 
-static void CC_FmFloorFeed(uint16_t rssi)
-{
-    if (rssi == 0) return;
-    if (ccFmFloor == 0) ccFmFloor = rssi;
-    else ccFmFloor = (uint16_t)((ccFmFloor * 7u + rssi) / 8u);
-}
+static void CC_AirFloorFeed(uint16_t rssi) { CC_FloorTrack(&ccAirFloor, rssi); }
+static void CC_FmFloorFeed(uint16_t rssi)  { CC_FloorTrack(&ccFmFloor, rssi); }
 
 #ifdef ENABLE_AM_FIX
 // Airband holds keep the AM audio servo alive (it owns the front-end gain), so
@@ -972,7 +974,25 @@ static uint16_t CC_ProbeRssi(uint32_t f)
     uint16_t rssi = BK4819_GetRSSI();
     SYSTICK_DelayUs(2000);
     { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > rssi) rssi = r2; }
-    if (air) CC_AirFloorFeed(rssi); else CC_FmFloorFeed(rssi);
+
+    // Noise floor: sample OFF the candidate (+-100 kHz, keep the quieter one)
+    // with the identical receiver setup. Feeding the candidate itself (a
+    // carrier!) made the "noise floor" equal to the first signal caught, so
+    // every weaker station afterwards failed the gate.
+    {
+        BK4819_SetFrequency(f + 10000u);
+        SYSTICK_DelayUs(6000);
+        uint16_t n = BK4819_GetRSSI();
+        BK4819_SetFrequency(f - 10000u);
+        SYSTICK_DelayUs(6000);
+        const uint16_t n2 = BK4819_GetRSSI();
+        if (n2 < n) n = n2;
+        BK4819_SetFrequency(f);
+        SYSTICK_DelayUs(3000);
+        if (n < rssi) {
+            if (air) CC_AirFloorFeed(n); else CC_FmFloorFeed(n);
+        }
+    }
     return rssi;
 }
 
@@ -1382,7 +1402,11 @@ static void CC_ProcessResult(void)
 
     // A frequency freshly recorded in the fail ledger is not worth re-verifying
     // every capture - park it as SEEN until its entry expires (10 s).
-    if (CC_FailFind(resultFreq) >= 0) {
+    // One failed verify is NOT enough: a weak station often measures just
+    // under the gate on its first capture (key-up, fading) and used to be
+    // ignored for 10 s. Give it a second chance; park only repeat failures.
+    const int prevFail = CC_FailFind(resultFreq);
+    if (prevFail >= 0 && ccFailLedger[prevFail].count >= 2) {
         ccCooldownMs = CC_VERIFY_COOLDOWN_MS;
         ccSeenFreq = resultFreq;
         ccLastHitFreq = 0;
@@ -1462,7 +1486,11 @@ static void CC_ProcessResult(void)
             ccFailLedger[slot].ms    = CC_FAIL_LEDGER_MS;
             fi = slot;
         }
-        if (ccFailLedger[fi].count >= CC_FAIL_AUTOBLOCK) {
+        // Auto-block only what is really at noise level (counter artefacts /
+        // spurs); a weak but real carrier must never be blocked for the session.
+        const uint16_t fbGate = CC_GateRssi(CC_IsAirbandForFreq(resultFreq));
+        if (ccFailLedger[fi].count >= CC_FAIL_AUTOBLOCK &&
+            fbGate != 0 && probeRssi + CC_VERIFY_MARGIN < fbGate) {
             CC_Block(resultFreq);
             ccHintMsg = "BLOCKED";
             ccHintMs  = 1000;
@@ -2241,15 +2269,30 @@ void APP_RunCloseCall(void)
             // escalate the quiet window (1.5 s -> 5 s -> 15 s) and finally
             // auto-block it, so a persistent strong carrier cannot pin the
             // sweep in a re-lock loop that only SKIP could escape.
-            if (ccLocked && (ccLockMs >= CC_MAX_LISTEN_MS ||
-                             ccSilentMs >= CC_SILENT_RELEASE_MS)) {
+            if (ccLocked && ccLockMs >= CC_MAX_LISTEN_MS && ccSilentMs == 0) {
+                // Audible but endless (stuck carrier / data beacon): move on
+                // once, with the short quiet window; never auto-block a carrier
+                // the user could actually hear.
+                ccSkipFreq = ccFoundFreq;
+                ccSkipMs   = CC_CAP_FINAL_MS;
+                CC_Release();
+                ccLastHitCount = 0;
+                ccLastHitFreq = 0;
+                ccQualifyMs = 0;
+                ccGoneMs = 0;
+                ccLogged = false;
+                CC_ArmScan();
+            } else if (ccLocked && ccSilentMs >= CC_SILENT_RELEASE_MS) {
                 if (ccCapFreq == ccFoundFreq) {
                     ccCapStreak++;
                 } else {
                     ccCapFreq = ccFoundFreq;
                     ccCapStreak = 1;
                 }
-                if (ccCapStreak >= CC_CAP_AUTOBLOCK) {
+                // Only auto-block a frequency that keeps locking on NOTHING; a
+                // real (but squelch-muted, e.g. far airband) carrier just gets
+                // the escalating quiet window.
+                if (ccCapStreak >= CC_CAP_AUTOBLOCK && gone) {
                     CC_Block(ccFoundFreq);
                     ccHintMsg = "BLOCKED";
                     ccHintMs  = 1000;
