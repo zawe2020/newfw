@@ -70,10 +70,10 @@ build_preset() {
 
   local target
   case "$preset" in
-    S1K) target="f4hwn.sonic1k.${VERSION_NO}" ;;
-    S10K) target="f4hwn.sonic10k.${VERSION_NO}" ;;
-    NC4K) target="f4hwn.nochirpsonic4k.${VERSION_NO}" ;;
-    S4K)     target="f4hwn.sonic4k.${VERSION_NO}" ;; # Default value
+    S1K) target="uvk1.1k.${VERSION_NO}" ;;
+    S10K) target="uvk1.10k.${VERSION_NO}" ;;
+    NC4K) target="uvk1.nochirp4k.${VERSION_NO}" ;;
+    S4K)     target="uvk1.4k.${VERSION_NO}" ;; # Default value
   esac
   echo -e "\n 🚀 Building: ${preset}"
   docker run \
@@ -85,7 +85,7 @@ build_preset() {
     "$IMAGE" \
     bash -c "cmake --preset ${preset} -DTARGET=${target} -DVERSION_STRING_1=${VERSION_NO} -DVERSION_STRING_2=${VERSION_NO} ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} && \
              cmake --build --preset ${preset} -j" \
-  2>&1 | sed "s|/src/|C:/Perso/Sonic/|g" \
+  2>&1 | sed "s|/src/|./|g" \
        | sed -E '/^[[:space:]]+[A-Za-z0-9_]+(:[A-Za-z]+)?=/d; /--( Configuring|Generating) done/d; /-- Build files have been written to/d'
 
   docker run --rm -v "$PWD":/src -w /src "$IMAGE" \
@@ -101,10 +101,10 @@ flash_preset() {
   local preset="$1"
   local target
   case "$preset" in
-    S1K) target="f4hwn.sonic1k.${VERSION_NO}" ;;
-    S10K) target="f4hwn.sonic10k.${VERSION_NO}" ;;
-    NC4K) target="f4hwn.nochirpsonic4k.${VERSION_NO}" ;;
-    S4K)     target="f4hwn.sonic4k.${VERSION_NO}" ;; # Default value
+    S1K) target="uvk1.1k.${VERSION_NO}" ;;
+    S10K) target="uvk1.10k.${VERSION_NO}" ;;
+    NC4K) target="uvk1.nochirp4k.${VERSION_NO}" ;;
+    S4K)     target="uvk1.4k.${VERSION_NO}" ;; # Default value
   esac
   local ifile="./build/${preset}/${target}.bin"
 

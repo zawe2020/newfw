@@ -9,7 +9,7 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Debug")
 endif()
 
-set(CMAKE_PROJECT_NAME SONIC)
+set(CMAKE_PROJECT_NAME UVK1)
 
 # Enable compile command to ease indexing with e.g. clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
@@ -24,7 +24,7 @@ if(ENABLE_FEAT_F4HWN)
         set(AUTHOR_STRING_1 "")
     endif()
     if(NOT AUTHOR_STRING_2)
-        set(AUTHOR_STRING_2 "SONIC")
+        set(AUTHOR_STRING_2 "UV-K1")
     endif()
     if(NOT VERSION_STRING_1)
         set(VERSION_STRING_1 "VXX")
@@ -83,7 +83,7 @@ set_target_properties(${EXE_NAME} PROPERTIES ADDITIONAL_CLEAN_FILES ${EXE_NAME}.
 # Force linker to ignore RWX segment warning even if cache exists
 target_link_options(${EXE_NAME} PRIVATE -Wl,--no-warn-rwx-segment)
 
-# No malloc/sbrk implementation is linked, so Sonic's reserved 0x7D0-byte heap
+# No malloc/sbrk implementation is linked, so the reserved 0x7D0-byte heap
 # is dead weight. Let the linker drop it when explicitly enabled while keeping
 # the historical reservation as the default for custom configurations.
 if(ENABLE_NO_HEAP)

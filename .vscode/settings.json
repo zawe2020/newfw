@@ -1,4 +1,4 @@
 {   
-    "terminal.integrated.cwd": "C:/Perso/Sonic",
+    "terminal.integrated.cwd": "${workspaceFolder}",
     "terminal.integrated.enableMultiLinePasteWarning": false
 }

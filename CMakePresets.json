@@ -71,7 +71,7 @@
       "cacheVariables": {
         "ENABLE_LARGE_HISTORY":true,
         "ENABLE_4096": true,
-        "EDITION_STRING": "NC Sonic 4K"
+        "EDITION_STRING": "NC 4K"
       }
     },
     {
@@ -81,7 +81,7 @@
         "ENABLE_1024": true,
         "ENABLE_UART": true,
         "ENABLE_USB": true,
-        "EDITION_STRING": "Sonic 1K"
+        "EDITION_STRING": "1K"
       }
     },
     {
@@ -91,7 +91,7 @@
         "ENABLE_USB": true,
         "ENABLE_UART": true,
         "ENABLE_4096": true,
-        "EDITION_STRING": "Sonic 4K"
+        "EDITION_STRING": "4K"
       }
     },
     {
@@ -101,7 +101,7 @@
         "ENABLE_USB": true,
         "ENABLE_UART": true,
         "ENABLE_10K": true,
-        "EDITION_STRING": "Sonic 10K"
+        "EDITION_STRING": "10K"
       }
     }
   ],

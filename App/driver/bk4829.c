@@ -1468,7 +1468,7 @@ static void Roger2(void) {
 
 //###########################################################################################
 
-/* static void sonicBeep() {
+/* static void rogerBeep() {
     play_note(1320, 50);   // 880 Hz for 50 ms
     play_note(1569, 50);  // 1046 Hz
     play_note(1977, 50);  // 1318 Hz
@@ -1545,7 +1545,7 @@ void send_morse() {
     play_morse_letter("..."); 	//S
 }
 
-/*void send_sonic_morse() {
+/*void send_morse() {
     play_morse_letter("..."); 	//S
     play_morse_letter("---"); 	//O
     play_morse_letter("-.");    //N

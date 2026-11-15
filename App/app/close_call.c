@@ -1099,7 +1099,7 @@ static void CC_LockOn(uint32_t freq)
 
     // KA52M retune (FUN_08000940): the captured counter word goes straight
     // into REG_38/39, REG_51 = 0x300 (CxCSS TX off, both auto-bandwidth modes
-    // off) and the RX chain is re-powered. Sonic's BK4819_SetScanFrequency()
+    // off) and the RX chain is re-powered. the original BK4819_SetScanFrequency()
     // is exactly that sequence; CC_OpenAudio below layers the normal audio
     // path on top.
     BK4819_SetScanFrequency(freq);

@@ -30,7 +30,7 @@ VALEUR_COMPILER = "ENABLE"
 MEM_FORMAT = """
 // -------------------- CHANNEL_LOCATION
 
-#seekto 0x14C000;
+#seekto 0x000000;
 struct {
   ul32 freq;
   ul32 offset;
@@ -64,25 +64,25 @@ struct {
   u8 step;
   u8 __UNUSED03;
 
-} channel[10050];
+} channel[1024]; //end 0x3FFF
 
 // --------------------
 
-#seekto 0x173420;
+#seekto 0x004000;
 struct {
 char name[16];
-} channelname[10050];
+} channelname[1024]; //end 0x7FFF
 
 
 // --------------------
 
-#seekto 0x19A840;
+#seekto 0x008000;
 struct {
   u8 __UNUSED04:3,
      compander:2,
      band:3;
   u8 scanlist;
-} ch_attr[10050];
+} ch_attr[1031]; //end 0x00880D
 
 // MR_CHANNELS_LIST
 
@@ -414,7 +414,8 @@ struct {
 FM_CHANNELS_MAX = 9
 FM_RADIOS_MAX = 50
 FM_RADIOS_RECORD = 21   # ul16 freq + char name[10]
-MR_CHANNELS_MAX = 10050 # CHANNEL_LOCATION
+
+MR_CHANNELS_MAX = 1024 # CHANNEL_LOCATION
 MR_CHANNELS_LIST = 51
 
 # flags1
@@ -427,16 +428,16 @@ POWER_HIGH =    0b010
 POWER_MEDIUM =  0b001
 POWER_LOW =     0b000
 
-# SET_LOW_POWER SONIC
+# SET_LOW_POWER
 SET_LOW_LIST = [ "Low", "Mid", "High"]
 
-# SET_TOT and SET_EOT SONIC
+# SET_TOT and SET_EOT
 SET_TOT_EOT_LIST = ["OFF", "SOUND", "VISUAL", "ALL"]
 
-# SET_OFF_ON SONIC
+# SET_OFF_ON
 SET_OFF_ON_LIST = ["OFF", "ON"]
 
-# SET_lck SONIC
+# SET_lck
 SET_LCK_LIST = ["KEYS", "KEYS+PTT"]
 
 # power          
@@ -589,8 +590,8 @@ ROGER_LIST = ["OFF", "MARIO", "BLAST", "R2D2", "ROGER", "AMBUL", "DEEP","KLAC","
 RTE_LIST = ["OFF", "100ms", "200ms", "300ms", "400ms",
             "500ms", "600ms", "700ms", "800ms", "900ms", "1000ms"]
 
-MEM_SIZE =      0x19F6C4    # size of all memory CHANNEL_LOCATION
-PROG_SIZE =     0x19F6C5    # size of the memory that we will write (LAST ADDRESS + 1 !!!)
+MEM_SIZE =      0x00B190    # size of all memory CHANNEL_LOCATION
+PROG_SIZE =     0x00A171    # size of the memory that we will write (LAST ADDRESS + 1 !!!)
 MEM_BLOCK =     0x80        # largest block of memory that we can reliably write
 CAL_START =     0x00B000    # calibration memory start address
 
@@ -806,99 +807,103 @@ def _resetradio(serport):
 
 
 def do_download(radio):
-    """download only necessary blocks from radio eeprom"""
+    """download eeprom from radio"""
     serport = radio.pipe
     serport.timeout = 4.0
     status = chirp_common.Status()
+    status.cur = 0
+    status.max = MEM_SIZE
     status.msg = "Downloading from radio"
+    radio.status_fn(status)
 
-    # Alloue exactement la taille attendue définie par MEM_SIZE
-    eeprom = bytearray(b"\xFF" * radio.MEM_SIZE)
-
+    eeprom = b""
     f = _sayhello(serport)
     if f:
         radio.FIRMWARE_VERSION = f
     else:
         raise errors.RadioError("Failed to initialize radio")
 
-    # Plages de mémoire à lire CHANNEL_LOCATION
-    blocks_to_read = [
-        (0x008900, 0x00A170),
-        (0x00B000, 0x00B200),
-        (0x14C000, 0x14C000 + (MR_CHANNELS_MAX * 16)),
-        (0x173420, 0x173420 + (MR_CHANNELS_MAX * 16)),
-        (0x19A840, 0x19A840 + (MR_CHANNELS_MAX * 2)),
-    ]
+    addr = 0
+    while addr < MEM_SIZE:
+        data = _readmem(serport, addr, MEM_BLOCK)
+        status.cur = addr
+        radio.status_fn(status)
 
-    total_bytes = sum(stop - start for start, stop in blocks_to_read)
-    status.max = total_bytes
-    bytes_read = 0
+        if data and len(data) == MEM_BLOCK:
+            eeprom += data
+            addr += MEM_BLOCK
+        else:
+            raise errors.RadioError("Memory download incomplete")
 
-    for start_addr, stop_addr in blocks_to_read:
-        addr = start_addr
-        while addr < stop_addr:
-            chunk = min(MEM_BLOCK, stop_addr - addr)
-            data = _readmem(serport, addr, chunk)
-
-            if data and len(data) == chunk:
-                eeprom[addr:addr + chunk] = data
-                addr += chunk
-                bytes_read += chunk
-                status.cur = bytes_read
-                radio.status_fn(status)
-            else:
-                raise errors.RadioError(f"Memory download incomplete at 0x{addr:06X}")
-
-    return memmap.MemoryMapBytes(bytes(eeprom))
+    return memmap.MemoryMapBytes(eeprom)
 
 
 def do_upload(radio):
-    """upload configuration to radio eeprom skipping unused ranges"""
+    """upload configuration to radio eeprom"""
+
     serport = radio.pipe
     serport.timeout = 4.0
 
     status = chirp_common.Status()
+    status.cur = 0
     status.msg = "Uploading to radio"
+
+    # Step 0: always write program/config region
+    # Step 1: optionally write calibration region
+    step = 0
+
     radio.status_fn(status)
 
     f = _sayhello(serport)
-    if not f:
+    if f:
+        radio.FIRMWARE_VERSION = f
+    else:
         return False
-    radio.FIRMWARE_VERSION = f
 
-    # Plages de mémoire à écrire en mode standard CHANNEL_LOCATION
-    blocks_to_write = [
-        (0x008900, 0x00A170),  # Configs & VFOs
-        (0x14C000, 0x14C000 + (MR_CHANNELS_MAX * 16)),
-        (0x173420, 0x173420 + (MR_CHANNELS_MAX * 16)),
-        (0x19A840, 0x19A840 + (MR_CHANNELS_MAX * 2)),
-    ]
+    while True:
+        if step == 0:
+            # Always write the "normal" area
+            start_addr = 0x000000
+            stop_addr  = PROG_SIZE
+            status.max = stop_addr - start_addr
+            status.cur = 0
+            status.msg = "Uploading to radio"
+            radio.status_fn(status)
 
-    # Ajout du bloc de calibration si l'option est cochée
-    if radio.upload_calibration:
-        blocks_to_write.append((CAL_START, 0x00B200))
+        elif step == 1 and radio.upload_calibration:
+            # Then write calibration area (separate region)
+            start_addr = CAL_START
+            stop_addr  = MEM_SIZE
+            status.max = stop_addr - start_addr
+            status.cur = 0
+            status.msg = "Uploading calibration"
+            radio.status_fn(status)
 
-    total_bytes = sum(stop - start for start, stop in blocks_to_write)
-    status.max = total_bytes
-    bytes_written = 0
+        else:
+            break  # done
 
-    mmap = radio.get_mmap()
-
-    for start_addr, stop_addr in blocks_to_write:
         addr = start_addr
         while addr < stop_addr:
-            chunk = min(MEM_BLOCK, stop_addr - addr)
-            dat = mmap[addr:addr + chunk]
+            remaining = stop_addr - addr
+            chunk = MEM_BLOCK if remaining >= MEM_BLOCK else remaining
 
+            dat = radio.get_mmap()[addr:addr + chunk]
+
+            # Critical: detect empty slice (often happens if mmap is shorter than expected)
             if not dat or len(dat) != chunk:
-                raise errors.RadioError(f"Memory upload incomplete at 0x{addr:06X}")
+                raise errors.RadioError(
+                    f"Memory upload incomplete at 0x{addr:06X} "
+                    f"(wanted {chunk} bytes, got {0 if dat is None else len(dat)})"
+                )
 
             _writemem(serport, dat, addr)
 
-            addr += chunk
-            bytes_written += chunk
-            status.cur = bytes_written
+            status.cur = addr - start_addr
             radio.status_fn(status)
+
+            addr += chunk
+
+        step += 1
 
     status.msg = "Uploaded OK"
     radio.status_fn(status)
@@ -931,7 +936,6 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
     BAUD_RATE = 38400
     NEEDS_COMPAT_SERIAL = False
     FIRMWARE_VERSION = ""
-    MEM_SIZE =      0x19F6C5    # size of all memory CHANNEL_LOCATION
 
 # this change to send power level chan in the calibration but under macos it give error
 # bugfix calibration : put in comment next line: upload_calibration = False
@@ -1549,63 +1553,63 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
             elif elname == "Battery_type":
                 _mem.Battery_type = int(element.value)
 
-            # set low_power SONIC
+            # set low_power
             elif elname == "set_pwr":
                 _mem.set_pwr = int(element.value)
 
-            # set ptt SONIC
+            # set ptt
             elif elname == "set_ptt":
                 _mem.set_ptt = int(element.value)
 
-            # set tot SONIC
+            # set tot
             elif elname == "set_tot":
                 _mem.set_tot = int(element.value)
 
-            # set eot SONIC
+            # set eot
             elif elname == "set_eot":
                 _mem.set_eot = int(element.value)
 
-            # set_contrast SONIC
+            # set_contrast
             elif elname == "set_contrast":
                 _mem.set_contrast = int(element.value)
 
-            # set inv SONIC
+            # set inv
             elif elname == "set_inv":
                 _mem.set_inv = int(element.value)
 
-            # set lck SONIC
+            # set lck
             elif elname == "set_lck":
                 _mem.set_lck = int(element.value)
 
-            # set met SONIC
+            # set met
             elif elname == "set_met":
                 _mem.set_met = int(element.value)
 
-            # set gui SONIC
+            # set gui
             elif elname == "set_gui":
                 _mem.set_gui = int(element.value)
                                
-            # set tmr SONIC
+            # set tmr
             elif elname == "set_tmr":
                 _mem.set_tmr = int(element.value)
 
-            # set off SONIC
+            # set off
             elif elname == "set_off_tmr":
                 _mem.set_off_tmr = int(element.value)
 
-            # set nfm SONIC
+            # set nfm
             elif elname == "set_nfm":
                 _mem.set_nfm = int(element.value)
 
-            # set rxa SONIC
+            # set rxa
             elif elname == "set_rxa":
                 _mem.set_rxa = int(element.value)
 
-            # set key SONIC
+            # set key
             elif elname == "set_key":
                 _mem.set_key = int(element.value)
 
-             # set menu lock SONIC
+             # set menu lock
             elif elname == "set_menu_lock":
                 _mem.set_menu_lock = int(element.value)
 
@@ -1826,7 +1830,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
         for bnd in range(1, 8):
             ch_list.append("Band F" + str(bnd))
 
-        # Set_tot SONIC
+        # Set_tot
         tmpsettot = list_def(_mem.set_tot, SET_TOT_EOT_LIST, 0)
         val = RadioSettingValueList(SET_TOT_EOT_LIST, SET_TOT_EOT_LIST[tmpsettot])
         SetTotSetting = RadioSetting("set_tot", "Set TX Timeout Indicator (SetTot)", val)
@@ -1836,7 +1840,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
                                 '* VISUAL : screen blinking\n' + \
                                 '* ALL : audio and screen blinking')
 
-        # Set_eot SONIC
+        # Set_eot
         tmpseteot = list_def(_mem.set_eot, SET_TOT_EOT_LIST, 0)
         val = RadioSettingValueList(SET_TOT_EOT_LIST, SET_TOT_EOT_LIST[tmpseteot])
         SetEotSetting = RadioSetting("set_eot", "Set End Of Transmission Indicator (SetEot)", val)
@@ -1846,13 +1850,13 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
                                 '* VISUAL : screen blinking\n' + \
                                 '* ALL : audio and screen blinking')
 
-        # Set_contrast SONIC
+        # Set_contrast
         tmpcontrast = min_max_def(_mem.set_contrast, 0, 15, 11)
         val = RadioSettingValueInteger(0, 15, tmpcontrast)
         contrastSetting = RadioSetting("set_contrast", "Set Contrast Level (SetCtr)", val)
         contrastSetting.set_doc('SetCtr: Set the display contrast level from 0 to 15, default is 10')
        
-        # Set_inv SONIC
+        # Set_inv
         tmpsetinv = list_def(_mem.set_inv, SET_OFF_ON_LIST, 0)
         val = RadioSettingValueList(SET_OFF_ON_LIST, SET_OFF_ON_LIST[tmpsetinv])
         SetInvSetting = RadioSetting("set_inv", "Invert Display (SetInv)", val)
@@ -1865,7 +1869,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
         SetLckSetting = RadioSetting("set_lck", "Lock PTT Key When Keypad Is Locked (SetLck)", val)
         SetLckSetting.set_doc('SetLck: When the keypad is locked, lock also the PTT key')
         
-        # Set_tmr SONIC
+        # Set_tmr
         tmpsettmr = list_def(_mem.set_tmr, SET_OFF_ON_LIST, 0)
         val = RadioSettingValueList(SET_OFF_ON_LIST, SET_OFF_ON_LIST[tmpsettmr])
         SetTmrSetting = RadioSetting("set_tmr", "Set Timer (SetTmr)", val)
@@ -1873,7 +1877,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
                               '* OFF : Disable \n' + \
                               '* ON : Enable ')
 
-        # Set_off SONIC
+        # Set_off
         tmpsetoff = list_def(_mem.set_off_tmr, SET_OFF_TMR_LIST, 0)
         val = RadioSettingValueList(SET_OFF_TMR_LIST, SET_OFF_TMR_LIST[tmpsetoff])
         SetOffSetting = RadioSetting("set_off_tmr", "Set Off (SetOff)", val)
@@ -1881,7 +1885,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
                               'To inform you that the radio is in this mode, the Led will flashing in RED \n' + \
                               'the Display will be OFF and hardware go in sleepmode')
 
-        # Set_NFM SONIC
+        # Set_NFM
         tmpsetnfm = list_def(_mem.set_nfm, SET_NFM_LIST, 0)
         val = RadioSettingValueList(SET_NFM_LIST, SET_NFM_LIST[tmpsetnfm])
         SetNFMSetting = RadioSetting("set_nfm", "Set NFM (SetNFM)", val)
@@ -1889,7 +1893,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
                               '* 12.5 kHz \n' + \
                               '* 6.25 kHz')
 
-        # Set_RXA SONIC
+        # Set_RXA
         tmpsetrxa = list_def(_mem.set_rxa, SET_RXA_LIST, 0)
         val = RadioSettingValueList(SET_RXA_LIST, SET_RXA_LIST[tmpsetrxa])
         SetRxASetting = RadioSetting("set_rxa", "Set RxA (SetRxA)", val)
@@ -1900,13 +1904,13 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
                               '* BOOST \n' + \
                               '* MAX')
 
-        # Set_KEY SONIC
+        # Set_KEY
         tmpsetkey = list_def(_mem.set_key, SET_KEY_LIST, 0)
         val = RadioSettingValueList(SET_KEY_LIST, SET_KEY_LIST[tmpsetkey])
         SetKEYSetting = RadioSetting("set_key", "Set KEY (SetKEY)", val)
         SetKEYSetting.set_doc('SetKEY: Set KEY to enable RescueOps mode')
 
-        # Set_Menu_Lock SONIC
+        # Set_Menu_Lock
         tmpsetmenulock = list_def(_mem.set_menu_lock, SET_OFF_ON_LIST, 0)
         val = RadioSettingValueList(SET_OFF_ON_LIST, SET_OFF_ON_LIST[tmpsetmenulock])
         SetMenuLockSetting = RadioSetting("set_menu_lock", "Set RescueOps", val)
@@ -1943,7 +1947,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
         val = RadioSettingValueList(TALK_TIME_LIST, None, tmptot)
         tx_t_out_setting = RadioSetting("tot", "Max TX Timeout (TxTOut)", val)
         tx_t_out_setting.set_doc('TxTOut: Select the TX time limit\n' + \
-                                 'See option (SetTot) of SONIC')
+                                 'See option (SetTot) of the firmware')
 
         tmpbatsave = list_def(_mem.battery_save, BATSAVE_LIST, 5)
         val = RadioSettingValueList(BATSAVE_LIST, None, tmpbatsave)
@@ -2308,7 +2312,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
         
         # -------- LAYOUT
         append_label(basic,
-                     "=" * 6 + " Start of SONIC Settings." + "=" * 300, "=" * 300)
+                     "=" * 6 + " Start of UV-K1 Settings." + "=" * 300, "=" * 300)
         basic.append(SetTotSetting)
         basic.append(SetEotSetting)
         basic.append(contrastSetting)
@@ -2321,7 +2325,7 @@ class UVK5RadioEgzumer(chirp_common.CloneModeRadio):
         basic.append(SetMenuNavSetting)
 
         append_label(basic,
-                     "=" * 6 + " End of SONIC settings " + "=" * 300, "=" * 300)
+                     "=" * 6 + " End of UV-K1 settings " + "=" * 300, "=" * 300)
 
         append_label(basic,
                      "=" * 6 + " General settings " + "=" * 300, "=" * 300)

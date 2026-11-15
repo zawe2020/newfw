@@ -21,22 +21,22 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-build
 
-    - name: Compile firmware (S1K, S4K, S10K)
+    - name: Compile UV-K1 firmware (1K)
       run: |
         VER="$(tr -d '[:space:]' < VERSION)"
         echo "VER=$VER" >> "$GITHUB_ENV"
         mkdir -p out
-        for p in S1K S4K S10K; do
+        for p in S1K; do
           cmake --preset "$p" -B "build/$p" -DVERSION_STRING_1="$VER" -DVERSION_STRING_2="$VER"
           cmake --build "build/$p" -j
-          cp "build/$p/firmware.bin" "out/SONIC-${p}-${VER//\//-}.bin"
+          cp "build/$p/firmware.bin" "out/UV-K1-Firmware-${VER}.bin"
         done
         ls -l out
 
     - name: Upload firmware artifact
       uses: actions/upload-artifact@v4
       with:
-        name: firmware
+        name: UV-K1-Firmware
         path: out/*.bin
 
     - name: Publish GitHub release
@@ -44,7 +44,7 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ env.VER }}
-        name: ${{ env.VER }}
+        name: UV-K1 Firmware ${{ env.VER }}
         target_commitish: ${{ github.sha }}
         files: out/*.bin
         generate_release_notes: true

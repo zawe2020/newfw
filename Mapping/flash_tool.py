@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flash tool UV-K5/K1 (SONIC) - protocole exact du driver CHIRP."""
+"""Flash tool UV-K5/K1 - protocole exact du driver CHIRP."""
 
 import argparse
 import struct
@@ -164,7 +164,7 @@ def restore_file(ser, addr, infile):
 
 def main():
     p = argparse.ArgumentParser(
-        description='UV-K5/K1 Flash Tool (SONIC Protocol)',
+        description='UV-K5/K1 Flash Tool',
         epilog="""
 Examples:
   %(prog)s -p COM3 --region fm_radios --dump fm.bin
