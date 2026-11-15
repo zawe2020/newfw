@@ -1684,6 +1684,24 @@ static void CC_Render(void)
     }
     UI_PrintStringSmallNormal(line, 0, 0, 6);
 
+    // Row 6 right: what is being received/scanned right now.
+    //   locked   -> demodulation of the carrier ("AM" / "FM")
+    //   scanning -> the preset's range, or for VHF+UHF / ALL the half that
+    //               the counter is currently on ("VHF 118-280" / "UHF 280-470")
+    {
+        char info[16];
+        if (ccLocked)
+            snprintf(info, sizeof(info), "%s", CC_IsAirbandForFreq(ccFoundFreq) ? "AM" : "FM");
+        else if (CC_PresetSpansBoth(ccPreset))
+            snprintf(info, sizeof(info), "%s", ccFirstUHF ? "UHF 280-470" : "VHF 118-280");
+        else
+            snprintf(info, sizeof(info), "%lu-%lu",
+                     (unsigned long)(ccPresets[ccPreset].start / 100000u),
+                     (unsigned long)(ccPresets[ccPreset].stop / 100000u));
+        const uint8_t w = (uint8_t)(strlen(info) * 7);
+        UI_PrintStringSmallNormal(info, (uint8_t)(w < 128 ? 128 - w : 0), 0, 6);
+    }
+
     ST7565_BlitFullScreen();
 }
 
