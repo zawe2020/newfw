@@ -646,7 +646,7 @@ void RADIO_SetupRegisters(bool switchToForeground)
     }
 
     // RX expander (AM always uses it: pulls the static floor down on far signals)
-    BK4819_SetCompander((gRxVfo->Modulation == MODULATION_FM && gRxVfo->Compander >= 2) ? gRxVfo->Compander : ((gRxVfo->Modulation == MODULATION_AM) ? 2 : 0));
+    RADIO_ApplyRxAudioFilters(gRxVfo->Modulation);
     //RADIO_SetupAGC(gRxVfo->Modulation == MODULATION_AM, false);
     RADIO_SetupAGC(gRxVfo->Modulation == MODULATION_AM, false);
 
@@ -722,6 +722,48 @@ void RADIO_SetTxParameters(void)
         case CODE_TYPE_REVERSE_DIGITAL:
             BK4819_SetCDCSSCodeWord(DCS_GetGolayCodeWord(gCurrentVfo->pTX->CodeType, gCurrentVfo->pTX->Code));
             break;
+    }
+}
+
+// RX audio chain: channel compander/expander plus the user's noise reduction
+// (menu RxNR). Applied at the end of every RADIO_SetModulation(): that runs on
+// each squelch open and used to overwrite REG_28 (FM "noise gate"), silently
+// killing the RX expander of FM channels with Compnd = RX/TX+RX.
+//
+// The BK4829 has no DSP noise reduction the MCU could run (audio goes
+// analog from the chip DAC to the speaker), so NR is built from the chip's
+// own AF filters and its downward expander:
+//   LOW  : 300 Hz high-pass + 3 kHz low-pass (voice band only: no rumble,
+//          no CTCSS hum, no high hiss above the voice)
+//   MID  : LOW + de-emphasis (treble roll-off) + RX expander 1:2 (pulls
+//          the hiss between words down)
+//   HIGH : MID with expander 1:3 (strongest; may soften very weak voices)
+void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
+{
+    if (modulation == MODULATION_USB)
+        return;
+
+    if (gRxVfo != NULL) {
+        const unsigned int comp =
+            (modulation == MODULATION_FM && gRxVfo->Compander >= 2) ? gRxVfo->Compander :
+            (modulation == MODULATION_AM) ? 2 : 0;
+        BK4819_SetCompander(comp);
+    }
+
+    const uint8_t nr = gSetting_rx_nr;
+    if (nr == 0)
+        return;
+
+    uint16_t r2b = BK4819_ReadRegister(0x2B);
+    r2b &= (uint16_t)~((1u << 10) | (1u << 9));      // HPF 300 Hz + LPF 3 kHz ON
+    if (nr >= 2)
+        r2b &= (uint16_t)~(1u << 8);                 // de-emphasis ON
+    BK4819_WriteRegister(0x2B, r2b);
+
+    if (nr >= 2) {
+        const uint16_t ratio = (nr >= 3) ? 2u : 1u;  // 1:3 / 1:2
+        BK4819_WriteRegister(BK4819_REG_28, (uint16_t)((ratio << 14) | (86u << 7) | 56u));
+        BK4819_WriteRegister(BK4819_REG_31, BK4819_ReadRegister(BK4819_REG_31) | (1u << 3));
     }
 }
 
@@ -807,6 +849,8 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     BK4819_SetRegValue(afDacGainRegSpec, 0xF);
     BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_AM ? 0 : 0x2AAB);
     BK4819_SetRegValue(afcDisableRegSpec, modulation != MODULATION_USB && !gSetting_satcom_afc); // KA52M satcom recipe (V5.5 changelog: BW32 + AFC for +-10kHz Doppler) forces AFC on inside satcom scan
+
+    RADIO_ApplyRxAudioFilters(modulation);
 
 #ifdef ENABLE_AM_FIX
     AM_fix_enable(modulation == MODULATION_AM);

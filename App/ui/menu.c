@@ -57,6 +57,7 @@ const t_menu_item MenuList[] =
     #endif
     {"Scramb",      MENU_SCR           },
     {"Compnd",      MENU_COMPAND       },
+    {"RxNR",        MENU_RXNR          },
     {"Roger",       MENU_ROGER         },
     {"STE",         MENU_STE           },
     {"RP STE",      MENU_RP_STE        },
@@ -114,6 +115,14 @@ const char gSubMenu_W_N[][7] =
 {
     "WIDE",
     "NARROW"
+};
+
+const char gSubMenu_RX_NR[4][5] =
+{
+    "OFF",
+    "LOW",
+    "MID",
+    "HIGH"
 };
 
 const char gSubMenu_OFF_ON[][4] =
@@ -509,6 +518,10 @@ void UI_DisplayMenu(void)
                 gaugeMax = 40;
                 //#endif
             }
+            break;
+
+        case MENU_RXNR:
+            strcpy(String, gSubMenu_RX_NR[gSubMenuSelection]);
             break;
 
         case MENU_COMPAND:

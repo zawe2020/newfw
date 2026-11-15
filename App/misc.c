@@ -51,6 +51,7 @@ enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     bool          gSetting_set_gui = 0;
     uint8_t       gSetting_set_audio_fm = 5; // SOFT
     uint8_t       gSetting_set_audio_am = 3; // DEEP
+    uint8_t       gSetting_rx_nr  = 0; // RX noise reduction: 0 OFF, 1 LOW, 2 MID, 3 HIGH
     uint8_t       gSetting_rx_hpf = 0; // 300Hz HPF off (KA52M user toggle, vendor default unknown)
     uint8_t       gSetting_satcom_afc = 0; // forced on only inside APP_RunSatcomSpectrum (KA52M V5.5 satcom recipe)
 #ifdef ENABLE_FEAT_F4HWN_NARROWER

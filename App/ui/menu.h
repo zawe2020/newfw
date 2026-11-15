@@ -89,7 +89,8 @@ enum
     MENU_F2LONG,
     MENU_MLONG,
     MENU_BATTYP,
-    MENU_RXHPF
+    MENU_RXHPF,
+    MENU_RXNR
 };
 
 extern const uint8_t FIRST_HIDDEN_MENU_ITEM;
@@ -113,6 +114,7 @@ extern const char        gSubMenu_PONMSG[3][8];
 extern const char        gSubMenu_ROGER[10][6];
 extern const char        gSubMenu_RESET[2][5];
 extern const char* const gSubMenu_F_LOCK[F_LOCK_LEN];
+extern const char gSubMenu_RX_NR[4][5];
 extern const char        gSubMenu_RX_TX[4][6];
 extern const char        gSubMenu_BAT_TXT[3][8];
 extern const char* const         gSubMenu_BATTYP[];
