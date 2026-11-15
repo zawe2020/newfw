@@ -735,9 +735,9 @@ void RADIO_SetTxParameters(void)
 // own AF filters and its downward expander:
 //   LOW  : 300 Hz high-pass + 3 kHz low-pass (voice band only: no rumble,
 //          no CTCSS hum, no high hiss above the voice)
-//   MID  : LOW + de-emphasis (treble roll-off) + RX expander 1:2 (pulls
-//          the hiss between words down)
-//   HIGH : MID with expander 1:3 (strongest; may soften very weak voices)
+//   MID  : LOW + de-emphasis (treble roll-off) - filters only
+//   HIGH : MID + RX expander 1:2 (pulls the hiss between words down; AM
+//          already runs the chip expander at 1:2, so HIGH changes FM only)
 void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
 {
     if (modulation == MODULATION_USB)
@@ -760,8 +760,8 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
         r2b &= (uint16_t)~(1u << 8);                 // de-emphasis ON
     BK4819_WriteRegister(0x2B, r2b);
 
-    if (nr >= 2) {
-        const uint16_t ratio = (nr >= 3) ? 2u : 1u;  // 1:3 / 1:2
+    if (nr >= 3 && modulation == MODULATION_FM) {
+        const uint16_t ratio = 1u;                   // 1:2 (1:3 swallowed weak voices)
         BK4819_WriteRegister(BK4819_REG_28, (uint16_t)((ratio << 14) | (86u << 7) | 56u));
         BK4819_WriteRegister(BK4819_REG_31, BK4819_ReadRegister(BK4819_REG_31) | (1u << 3));
     }

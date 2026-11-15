@@ -2291,37 +2291,9 @@ void APP_RunCloseCall(void)
                 CC_TonePoll();
             }
 
-            // Flat carrier (tone / hiss / data) -> not a voice: block & move on.
-            // AM only: an FM carrier is constant-envelope, voice or not.
-            // Only measured while the carrier is on (ccGoneMs == 0): during the
-            // hang time after an over there is just noise, never block on that.
-            if (ccGoneMs != 0) {
-                ccSteadyMin = 0xFFFF;
-                ccSteadyMax = 0;
-                ccSteadyMs  = 0;
-            } else if (CC_IsAirbandForFreq(ccFoundFreq) && ccLockMs > 300u && rssi != 0) {
-                if (rssi < ccSteadyMin) ccSteadyMin = rssi;
-                if (rssi > ccSteadyMax) ccSteadyMax = rssi;
-                ccSteadyMs += 20;
-                if (ccSteadyMs >= CC_STEADY_MS) {
-                    if ((uint16_t)(ccSteadyMax - ccSteadyMin) <= CC_STEADY_SPREAD) {
-                        CC_Block(ccFoundFreq);
-                        ccHintMsg = "NO VOICE";
-                        ccHintMs  = 1000;
-                        CC_Release();
-                        ccLastHitCount = 0;
-                        ccLastHitFreq = 0;
-                        ccQualifyMs = 0;
-                        ccGoneMs = 0;
-                        ccLogged = false;
-                        CC_ArmScan();
-                        goto cc_after_hold;
-                    }
-                    ccSteadyMin = rssi;
-                    ccSteadyMax = rssi;
-                    ccSteadyMs  = 0;
-                }
-            }
+            // (The "flat carrier = no voice" auto-block that lived here was
+            // removed: AM voice does not move the carrier level either, so it
+            // blocked real aircraft.)
 
             // ---- Is someone transmitting? --------------------------------
             // Smoothed level (~80 ms) so single noise spikes neither hold the

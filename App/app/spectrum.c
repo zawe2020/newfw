@@ -841,23 +841,6 @@ uint16_t GetRssi()
     return rssi;
 }
 
-// Sweep measurement: no glitch wait. The glitch indicator is an FM
-// demodulator metric and sits high on plain noise, so on a noisy band (most
-// airband channels) the wait above ran its full 50 register reads on every
-// step - the bulk of the sweep time. RSSI does not depend on it; the
-// discarded first read still covers the PLL/AGC settle after the retune.
-// NOTE: the wait was ALSO the settle time after the retune - without any
-// delay REG_67 is not valid yet (V0.0.42: empty spectrum). Use a fixed,
-// short settle instead of the open-ended wait (the Close Call airband sweep
-// uses 1.2 ms the same way).
-#define SWEEP_SETTLE_US 1500
-static uint16_t GetRssiSweep(void)
-{
-    SYSTICK_DelayUs(SWEEP_SETTLE_US);
-    BK4819_GetRSSI();
-    return BK4819_GetRSSI();
-}
-
 // KA52M-style open confirmation: before the squelch opens, re-read the exact
 // peak frequency and require the signal to still be there (stability window
 // of 10 raw units, like the stock scanner's second read). A lone noise spike
@@ -1290,7 +1273,7 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 static void Measure()
 {
     uint16_t rssi = scanInfo.rssi =
-        (isListening || currentState != SPECTRUM) ? GetRssi() : GetRssiSweep();
+        GetRssi();   // proven path (its glitch wait is also the settle time)
     SetRssiHistory(scanInfo.i, rssi);
 
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
@@ -2964,24 +2947,9 @@ static void UpdateListening()
     }
     listenPrevRssi = scanInfo.rssi;
 
-    // AM: drop dead-flat carriers (birdies, data, interference) - see above.
-    if (!monitorMode && settings.modulationType == MODULATION_AM &&
-        currentState == SPECTRUM && scanInfo.rssi != 0)
-    {
-        if (scanInfo.rssi < steadyMin) steadyMin = scanInfo.rssi;
-        if (scanInfo.rssi > steadyMax) steadyMax = scanInfo.rssi;
-        if (++steadyCount >= STEADY_TICKS)
-        {
-            if ((uint16_t)(steadyMax - steadyMin) <= STEADY_SPREAD)
-            {
-                BlockFreq(false);  // session only: blocks peak.f, releases RX, restarts sweep
-                return;
-            }
-            steadyMin   = scanInfo.rssi;
-            steadyMax   = scanInfo.rssi;
-            steadyCount = 1;
-        }
-    }
+    // (V0.0.38-0.0.45 had a "steady carrier" auto-block here. Removed: an AM
+    // carrier's level does NOT follow the voice - average power changes by
+    // < 1 dB with modulation - so it blocked real ATC transmissions.)
 
     // Stock KA52M noise gate (NOISE LVL 48): a lock parked on demodulated
     // static is not a voice carrier. After ~1 s of continuous noise the scan
