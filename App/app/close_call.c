@@ -125,7 +125,8 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 // across the band on the wide AM filter at max gain and anything above the
 // tracked noise floor is handed to the normal verify/centre/lock path.
 #define CC_AIR_SWEEP_STEP       250u    // 25 kHz step (10 Hz units)
-#define CC_AIR_SWEEP_SETTLE_US  1200    // settle before each RSSI read
+#define CC_AIR_SWEEP_SETTLE_US  3000    // settle after the retune before the RSSI read
+                                        // (the spectrum default scan delay is 3.2 ms)
 #define CC_AIR_SWEEP_CHUNK      24u     // steps per loop pass (keys stay alive)
 #define CC_AIR_SWEEP_QUIET_MS   2000u   // counter silence before a sweep starts
 // (The old peak-centring walk is gone: the KA52M scanner locks the measured
@@ -936,6 +937,17 @@ static void CC_ArmScan(void)
 // scale). Adopt the first reading, then a slow IIR both ways. Floors freeze
 // while a carrier is locked (feeders only run in the scan path), so release
 // stays anchored to the scan-time noise.
+// Retune the running receiver. Writing REG_38/39 alone does not reliably
+// move the synthesizer: the spectrum engine (SetF/SetFScan) and the normal
+// RX path both re-trigger the RX chain via REG_30 after a frequency change.
+static void CC_Retune(uint32_t f)
+{
+    BK4819_SetFrequency(f);
+    const uint16_t r30 = BK4819_ReadRegister(BK4819_REG_30);
+    BK4819_WriteRegister(BK4819_REG_30, 0);
+    BK4819_WriteRegister(BK4819_REG_30, r30);
+}
+
 // Noise-floor tracker: follows the noise down quickly but rises only very
 // slowly, so carriers sampled in the band cannot drag the floor (and with it
 // the capture gate) up and make the scanner deaf to weaker stations.
@@ -999,15 +1011,15 @@ static uint16_t CC_ProbeRssi(uint32_t f)
     // carrier!) made the "noise floor" equal to the first signal caught, so
     // every weaker station afterwards failed the gate.
     {
-        BK4819_SetFrequency(f + 10000u);
+        CC_Retune(f + 10000u);
         SYSTICK_DelayUs(6000);
         uint16_t n = BK4819_GetRSSI();
-        BK4819_SetFrequency(f - 10000u);
+        CC_Retune(f - 10000u);
         SYSTICK_DelayUs(6000);
         const uint16_t n2 = BK4819_GetRSSI();
         if (n2 < n) n = n2;
-        BK4819_SetFrequency(f);
-        SYSTICK_DelayUs(3000);
+        CC_Retune(f);
+        SYSTICK_DelayUs(6000);
         if (n < rssi) {
             if (air) CC_AirFloorFeed(n); else CC_FmFloorFeed(n);
         }
@@ -1253,7 +1265,7 @@ static bool CC_AirSweepTick(void)
             }
             return true;
         }
-        BK4819_SetFrequency(ccAirSweepNext);
+        CC_Retune(ccAirSweepNext);
         SYSTICK_DelayUs(CC_AIR_SWEEP_SETTLE_US);
         const uint16_t r = BK4819_GetRSSI();
         CC_AirFloorFeed(r);
@@ -2309,15 +2321,23 @@ void APP_RunCloseCall(void)
             const uint16_t dsql    = SPECTRUM_DynSqlDelta();
             const uint16_t closeLv = nFloor ? (uint16_t)(nFloor + ((dsql / 2u) > 4u ? dsql / 2u : 4u)) : 0;
             bool present = (closeLv == 0) || (ccRssiAvg >= closeLv);
+#ifdef ENABLE_AM_FIX
+            // No airband floor learned yet (e.g. ALL preset before any probe):
+            // let the AM gate decide instead of "always present".
+            if (air && closeLv == 0)
+                present = AM_fix_GateIsOpen();
+#endif
 
             if (!air) {
                 // FM: the chip's out-of-band noise meter is the real squelch
-                // signal (a carrier quiets the discriminator). Hysteresis
-                // 60/72 (0..127, lower = cleaner) - permissive enough for
-                // weak but readable stations.
+                // signal (a carrier quiets the discriminator). REG_65 =
+                // ex-noise >10 kHz, dB/step; chip squelch defaults (REG_4F)
+                // are 46/47 and the stock scanner treats >48 as static, so
+                // open below 52, close above 60 (a little more permissive
+                // than the chip default, for weak but readable stations).
                 const uint8_t noise = (uint8_t)(BK4819_ReadRegister(BK4819_REG_65) & 0x7F);
-                if (noise < 60)       ccFmQuiet = true;
-                else if (noise > 72)  ccFmQuiet = false;
+                if (noise < 52)       ccFmQuiet = true;
+                else if (noise > 60)  ccFmQuiet = false;
                 present = ccFmQuiet || (CC_GateRssi(false) && ccRssiAvg >= CC_GateRssi(false));
             }
             const bool gone = !present;

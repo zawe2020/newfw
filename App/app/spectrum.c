@@ -91,9 +91,10 @@ static uint8_t  userBlockCount = 0;
 static bool     userBlocksLoaded = false;
 
 // Receiver-internal spurs ("birdies") that land on airband voice channels:
-// the 24 MHz MCU clock x5 = 120.000 MHz is heard as a steady tone.
+// heard as a steady tone (clock harmonics), confirmed by the user on air.
 static const uint32_t knownSpurs[] = {
-    12000000u,  // 120.000 MHz  (24 MHz x 5)
+    12000000u,  // 120.000 MHz  (24 MHz MCU clock x 5)
+    13000000u,  // 130.000 MHz  (26 MHz BK4829 crystal x 5) - confirmed on air
 };
 
 void SPECTRUM_LoadUserBlocks(void)

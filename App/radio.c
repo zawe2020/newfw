@@ -725,19 +725,27 @@ void RADIO_SetTxParameters(void)
     }
 }
 
-// RX audio chain: channel compander/expander plus the user's noise reduction
-// (menu RxNR). Applied at the end of every RADIO_SetModulation(): that runs on
-// each squelch open and used to overwrite REG_28 (FM "noise gate"), silently
-// killing the RX expander of FM channels with Compnd = RX/TX+RX.
+// RX audio chain: channel compander plus the user's noise reduction (menu
+// RxNR). Applied at the end of every RADIO_SetModulation(), which runs on each
+// squelch open (it used to overwrite REG_28 and drop the channel compander).
 //
-// The BK4829 has no DSP noise reduction the MCU could run (audio goes
-// analog from the chip DAC to the speaker), so NR is built from the chip's
-// own AF filters and its downward expander:
-//   LOW  : 300 Hz high-pass + 3 kHz low-pass (voice band only: no rumble,
-//          no CTCSS hum, no high hiss above the voice)
-//   MID  : LOW + de-emphasis (treble roll-off) - filters only
-//   HIGH : MID + RX expander 1:2 (pulls the hiss between words down; AM
-//          already runs the chip expander at 1:2, so HIGH changes FM only)
+// Register facts (App/Datasheets/BK4829 Registers Table.pdf):
+//   REG_2B<10> disable AF Rx HPF 300 Hz, <9> disable AF Rx LPF 3 kHz,
+//         <8> disable AF Rx de-emphasis
+//   REG_28<8> Rx AF Noise Gate enable, <7:0> noise gate level,
+//         <11:9> Rx DC filter; REG_2A<13:8> gate attack/release
+// NOTE: on the BK4829 REG_28 is NOT the BK4819 expander. AM has always run
+// the gate at level 0x38 (written by BK4819_SetCompander(2)).
+//
+// The MCU cannot process audio (analog path chip DAC -> speaker), so NR is
+// the chip's own AF filters + its noise gate:
+//   LOW  : HPF 300 Hz + LPF 3 kHz (voice band only)
+//   MID  : LOW + de-emphasis (treble roll-off) + noise gate 0x38
+//          (the level AM already uses; FM had no gate)
+//   HIGH : MID with a firmer gate 0x48 (level semantics are not documented
+//          beyond "level"; verified direction on air recommended)
+#define NR_GATE_MID   0x38u
+#define NR_GATE_HIGH  0x48u
 void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
 {
     if (modulation == MODULATION_USB)
@@ -760,10 +768,10 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
         r2b &= (uint16_t)~(1u << 8);                 // de-emphasis ON
     BK4819_WriteRegister(0x2B, r2b);
 
-    if (nr >= 3 && modulation == MODULATION_FM) {
-        const uint16_t ratio = 1u;                   // 1:2 (1:3 swallowed weak voices)
-        BK4819_WriteRegister(BK4819_REG_28, (uint16_t)((ratio << 14) | (86u << 7) | 56u));
-        BK4819_WriteRegister(BK4819_REG_31, BK4819_ReadRegister(BK4819_REG_31) | (1u << 3));
+    if (nr >= 2) {
+        const uint16_t level = (nr >= 3) ? NR_GATE_HIGH : NR_GATE_MID;
+        const uint16_t r28 = BK4819_ReadRegister(BK4819_REG_28);
+        BK4819_WriteRegister(BK4819_REG_28, (uint16_t)((r28 & ~0x01FFu) | (1u << 8) | level));
     }
 }
 
