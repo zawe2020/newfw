@@ -1526,10 +1526,10 @@ static void CC_ProcessResult(void)
     if (CC_IsBlocked(resultFreq) || CC_IsFmBroadcast(resultFreq)) {
         ccLastHitCount = 0;
         ccLastHitFreq = 0;
-        // Quarantined frequency on this LNA path: alternate the path so the
-        // sweep cannot stay stranded on one side of a dual-span preset.
-        if (CC_PresetSpansBoth(ccPreset))
-            ccFirstUHF = !ccFirstUHF;
+        // (No path switch here any more: on the VHF path a strong FM broadcast
+        // station is captured almost every gate, and switching to UHF on each
+        // one starved VHF+UHF / ALL of its VHF half. The timed dwell below
+        // alternates the paths.)
         CC_RestartCounter();
         return;
     }
@@ -1579,8 +1579,6 @@ static void CC_ProcessResult(void)
         probeRssi + CC_VERIFY_MARGIN < artGate) {
         ccLastHitCount = 0;
         ccLastHitFreq = 0;
-        if (CC_PresetSpansBoth(ccPreset))
-            ccFirstUHF = !ccFirstUHF;
         CC_RestartCounter();
         return;
     }
@@ -1668,9 +1666,6 @@ static void CC_ProcessResult(void)
             ccHintMsg = "BLOCKED";
             ccHintMs  = 1000;
             CC_FailRemove(fi);
-        } else if (ccFailLedger[fi].count >= CC_FAIL_PATH_TOGGLE &&
-                   CC_PresetSpansBoth(ccPreset)) {
-            ccFirstUHF = !ccFirstUHF;
         }
 
         // The deferral pointed at this failed frequency: drop it so a fresh
@@ -2322,16 +2317,22 @@ void APP_RunCloseCall(void)
         // forever while the other side never gets a pass. Force a path switch
         // when the last capture is this old (capture-safe: not while locked,
         // settled windows restart the dwell via CC_RestartCounter's arming).
+        // Pure time on the current path: restarts (each rejected capture
+        // re-arms the counter) no longer reset it, otherwise a path with a
+        // constant rejected capture (FM broadcast on VHF) would never hand
+        // over - or never get its turn.
         if (!ccLocked && CC_PresetSpansBoth(ccPreset)) {
-            if (ccArmSettleMs > 0) {
+            static bool lastPathUHF = false;
+            if (ccFirstUHF != lastPathUHF) {
+                lastPathUHF   = ccFirstUHF;
                 ccPathDwellMs = 0;
-            } else {
-                ccPathDwellMs += 20;
-                if (ccPathDwellMs >= CC_PATH_DWELL_MS) {
-                    ccPathDwellMs = 0;
-                    ccFirstUHF = !ccFirstUHF;
-                    CC_RestartCounter();
-                }
+            }
+            ccPathDwellMs += 20;
+            if (ccPathDwellMs >= CC_PATH_DWELL_MS) {
+                ccPathDwellMs = 0;
+                ccFirstUHF = !ccFirstUHF;
+                lastPathUHF = ccFirstUHF;
+                CC_RestartCounter();
             }
         }
         for (unsigned li = 0; li < CC_FAIL_LEDGER_N; li++) {

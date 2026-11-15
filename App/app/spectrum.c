@@ -97,6 +97,20 @@ static const uint32_t knownSpurs[] = {
     13000000u,  // 130.000 MHz  (26 MHz BK4829 crystal x 5) - confirmed on air
 };
 
+// Whole frequency ranges that never carry listenable voice here (10 Hz units).
+static const struct { uint32_t lo, hi; } blockedRanges[] = {
+    { 16900000u, 16999999u },   // 169.x MHz: encrypted/data only (user request;
+                                // EU 169.4-169.8 is metering/paging/telemetry)
+};
+
+static bool InBlockedRange(uint32_t f)
+{
+    for (uint8_t i = 0; i < ARRAY_SIZE(blockedRanges); i++)
+        if (f >= blockedRanges[i].lo && f <= blockedRanges[i].hi)
+            return true;
+    return false;
+}
+
 void SPECTRUM_LoadUserBlocks(void)
 {
     uint32_t buf[1 + USER_BLOCK_MAX];
@@ -135,7 +149,8 @@ static bool NearAny(uint32_t f, const uint32_t *list, uint8_t n)
 bool SPECTRUM_IsPermanentlyBlocked(uint32_t f)
 {
     if (!userBlocksLoaded) SPECTRUM_LoadUserBlocks();
-    return NearAny(f, userBlocks, userBlockCount) ||
+    return InBlockedRange(f) ||
+           NearAny(f, userBlocks, userBlockCount) ||
            NearAny(f, knownSpurs, (uint8_t)ARRAY_SIZE(knownSpurs));
 }
 
