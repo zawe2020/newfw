@@ -50,6 +50,9 @@
 #include "ui/inputbox.h"
 #include "ui/main.h"
 #include "ui/ui.h"
+#include "ui/status.h"
+#include "board.h"
+#include "helper/battery.h"
 
 // Right-aligned small-bold text helper (the F4HWN tree only ships the
 // left/centered variants).
@@ -299,6 +302,8 @@ static uint16_t ccHintMs       = 0;     // transient message timer
 static uint16_t ccSilentMs     = 0;
 static uint16_t ccRssiAvg      = 0;     // smoothed level while holding
 static bool     ccPeakBusy     = false; // peak search running (UI: TUNE)
+static uint16_t ccSpotRssi     = 0;     // level at the counted (spotted) frequency
+static uint16_t ccPeakRssi     = 0;     // level of the better channel FIND PEAK moved to (0 = no move)
 static uint32_t ccPeakProbeF   = 0;     // channel being measured right now
 static char     ccPeakHint[16];         // "PEAK +40.0k" after a move
 static bool     ccFmQuiet      = false; // FM noise meter says "carrier"
@@ -414,58 +419,53 @@ static void CC_ApplyDim(void);
 // model), persisted in its own 8-byte flash record so UP/DOWN adjustments
 // survive a power cycle.
 #define CC_PARAMS_ADDR  0x00A160u   // free record right after the settings block
-#define CC_PARAMS_MAGIC 0x31444443u // "CDD1"
+#define CC_PARAMS_MAGIC 0x32444443u // "CDD2": min-dBm record (CDD1 held D offsets)
 
-static uint16_t ccDynSql    = 10;   // capture offset above the noise baseline
-static uint16_t ccDynSqlOff = 20;   // fallback delta used while 50 = OFF (DYN)
-static uint16_t ccDynSqlCh  = 10;   // channel scan remembers its own offset
-                                    // (a list with strong local noise needs a
-                                    // much higher D than a band sweep)
+// Minimum signal level (dBm) a capture must reach - replaces the old KA52M
+// "D" offset above the noise floor. Three values, one per context:
+//   ccMinDbm     Close Call      (raw REG_67 dBm, as shown on the CC screen)
+//   specMinDbm   spectrum band / airband / PMR / range scans
+//   specMinDbmCh spectrum channel scan
+// The spectrum values are compared on the spectrum's own (band-corrected)
+// dBm scale, so the number on screen always means the same as the setting.
+// A floor margin (3 dB above the tracked noise floor) stays underneath, so a
+// very low setting cannot make the radio open on plain noise.
+#define MIN_DBM_LO      (-135)
+#define MIN_DBM_HI      (-40)
+#define MIN_FLOOR_MARGIN 6          // 3 dB in REG_67 units
+static int16_t ccMinDbm     = -110;
+static int16_t specMinDbm   = -115;
+static int16_t specMinDbmCh = -115;
 
-// Shared step/wrap model: steps of 1 up to 20, then 5; 50 = OFF, wraps both
-// ways (vendor model).
-static uint16_t DynSqlStep(uint16_t value, int8_t dir)
+static int16_t MinDbmStep(int16_t v, int8_t dir)
 {
-    if (dir >= 0) {
-        const uint16_t step = (value >= 20) ? 5 : 1;
-        if (value >= 50) return 0;
-        return (uint16_t)((value + step > 50) ? 50 : value + step);
-    } else {
-        const uint16_t step = (value <= 20) ? 1 : 5;
-        if (value <= 0) return 50;
-        return (uint16_t)((value < step) ? 0 : value - step);
-    }
+    v = (int16_t)(v + dir);
+    if (v < MIN_DBM_LO) v = MIN_DBM_LO;
+    if (v > MIN_DBM_HI) v = MIN_DBM_HI;
+    return v;
 }
 
-uint16_t SPECTRUM_GetDynSql(void)
+int16_t SPECTRUM_GetMinDbm(bool channelScan)
 {
-    return ccDynSql;
+    return channelScan ? specMinDbmCh : specMinDbm;
 }
 
-uint16_t SPECTRUM_DynSqlDelta(void)
+void SPECTRUM_AdjustMinDbm(bool channelScan, int8_t dir)
 {
-    // 50 = OFF: fall back to the editable "DynSQL Off" delta.
-    return (ccDynSql == 50) ? ccDynSqlOff : ccDynSql;
+    if (channelScan) specMinDbmCh = MinDbmStep(specMinDbmCh, dir);
+    else             specMinDbm   = MinDbmStep(specMinDbm, dir);
 }
 
-void SPECTRUM_AdjustDynSql(int8_t dir)
+// Gate in raw REG_67 units: the minimum level converted with the caller's dBm
+// correction (raw = (dBm - corr + 160) * 2), never below floor + 3 dB.
+uint16_t SPECTRUM_GateRaw(int16_t minDbm, int16_t corr_dB, uint16_t floor)
 {
-    ccDynSql = DynSqlStep(ccDynSql, dir);
-}
-
-uint16_t SPECTRUM_GetDynSqlCh(void)
-{
-    return ccDynSqlCh;
-}
-
-uint16_t SPECTRUM_DynSqlDeltaCh(void)
-{
-    return (ccDynSqlCh == 50) ? ccDynSqlOff : ccDynSqlCh;
-}
-
-void SPECTRUM_AdjustDynSqlCh(int8_t dir)
-{
-    ccDynSqlCh = DynSqlStep(ccDynSqlCh, dir);
+    int32_t raw = ((int32_t)minDbm - corr_dB + 160) * 2;
+    if (floor != 0 && raw < (int32_t)floor + MIN_FLOOR_MARGIN)
+        raw = (int32_t)floor + MIN_FLOOR_MARGIN;
+    if (raw < 0)   raw = 0;
+    if (raw > 511) raw = 511;
+    return (uint16_t)raw;
 }
 
 void SPECTRUM_SaveParams(void)
@@ -475,9 +475,9 @@ void SPECTRUM_SaveParams(void)
     rec[1] = (uint8_t)((CC_PARAMS_MAGIC >> 8) & 0xFF);
     rec[2] = (uint8_t)((CC_PARAMS_MAGIC >> 16) & 0xFF);
     rec[3] = (uint8_t)((CC_PARAMS_MAGIC >> 24) & 0xFF);
-    rec[4] = (uint8_t)ccDynSql;
-    rec[5] = (uint8_t)ccDynSqlOff;
-    rec[6] = (uint8_t)ccDynSqlCh;
+    rec[4] = (uint8_t)(-ccMinDbm);       // stored as positive 40..135
+    rec[5] = (uint8_t)(-specMinDbm);
+    rec[6] = (uint8_t)(-specMinDbmCh);
     rec[7] = (uint8_t)(ccPreset + 1);   // 0 / 0xFF = never saved
     PY25Q16_WriteBuffer(CC_PARAMS_ADDR, rec, sizeof(rec), false);
 }
@@ -488,22 +488,21 @@ void SPECTRUM_LoadParams(void)
     PY25Q16_ReadBuffer(CC_PARAMS_ADDR, rec, sizeof(rec));
     const uint32_t magic = (uint32_t)rec[0] | ((uint32_t)rec[1] << 8) |
                            ((uint32_t)rec[2] << 16) | ((uint32_t)rec[3] << 24);
-    if (magic == CC_PARAMS_MAGIC && rec[4] <= 50 && rec[5] <= 50) {
-        ccDynSql    = rec[4];
-        ccDynSqlOff = rec[5];
-        ccDynSqlCh  = (rec[6] <= 50) ? rec[6] : ccDynSql;
+    if (magic == CC_PARAMS_MAGIC) {
+        if (rec[4] >= 40 && rec[4] <= 135) ccMinDbm     = -(int16_t)rec[4];
+        if (rec[5] >= 40 && rec[5] <= 135) specMinDbm   = -(int16_t)rec[5];
+        if (rec[6] >= 40 && rec[6] <= 135) specMinDbmCh = -(int16_t)rec[6];
         if (rec[7] >= 1 && rec[7] <= CC_PRESET_COUNT)
             ccPreset = (uint8_t)(rec[7] - 1);
     }
 }
 
-// KA52M DynSQL gate for the current context: the tracked noise baseline plus
-// the shared DynSQL offset. Returns 0 while the baseline is not measured yet;
-// callers treat 0 as permissive (no gate).
+// Capture gate for the current context (raw REG_67 units): the Close Call
+// minimum dBm, never closer than 3 dB to the tracked noise floor.
 static uint16_t CC_GateRssi(bool air)
 {
     const uint16_t floor = air ? ccAirFloor : ccFmFloor;
-    return floor ? (uint16_t)(floor + SPECTRUM_DynSqlDelta()) : 0;
+    return SPECTRUM_GateRaw(ccMinDbm, 0, floor);
 }
 
 static void CC_LoadPersisted(void)
@@ -1272,7 +1271,7 @@ static bool CC_AirSweepTick(void)
         SYSTICK_DelayUs(CC_AIR_SWEEP_SETTLE_US);
         const uint16_t r = BK4819_GetRSSI();
         CC_AirFloorFeed(r);
-        if (ccAirFloor > 0 && r >= (uint16_t)(ccAirFloor + SPECTRUM_DynSqlDelta()) &&
+        if (ccAirFloor > 0 && r >= CC_GateRssi(true) &&
             r > ccAirSweepBestRssi && !CC_IsBlocked(ccAirSweepNext) &&
             !(ccSkipFreq != 0 && ccAirSweepNext == ccSkipFreq)) {
             ccAirSweepBestRssi = r;
@@ -1455,24 +1454,15 @@ static void CC_ProcessResult(void)
     if (ccSkipFreq != 0 && skipExact) {
         ccLastHitCount = 0;
         ccLastHitFreq = 0;
-        // Final escalation reached: a carrier that STILL keys up on the skipped
-        // frequency after the 15 s window is a persistent local carrier - block
-        // it outright (KEY_9 clears blocks) instead of refreshing the quiet
-        // window forever (that was the infinite/random SKIP pause).
-        if (ccSkipStreak >= 3) {
-            CC_Block(ccSkipFreq);
-            ccHintMsg = "BLOCKED";
-            ccHintMs  = 1000;
-            ccSkipFreq = 0;
-            ccSkipStreak = 0;
-            CC_RestartCounter();
-            return;
-        }
-        ccSkipStreak++;
-        ccSkipMs = (ccSkipStreak <= 1)
-                       ? CC_SKIP_QUIET_MS
-                       : (ccSkipStreak == 2) ? CC_SKIP_ESCALATE_MS
-                                             : CC_SKIP_FINAL_MS;
+        // SKIP = "skip this transmission": while the skipped carrier keeps
+        // being captured its quiet window is refreshed (never shortened below
+        // a longer window set by a hard-cap/silent release); once it has been
+        // quiet for that long the skip expires and the next over is heard.
+        // (It used to escalate per capture and BLOCK the channel for the whole
+        // session after ~3 captures, i.e. ~1.5 s of an ongoing conversation.
+        // Permanent blocking stays on SIDE2.)
+        if (ccSkipMs < CC_SKIP_QUIET_MS)
+            ccSkipMs = CC_SKIP_QUIET_MS;
         return;
     }
 
@@ -1586,7 +1576,11 @@ static void CC_ProcessResult(void)
     // Move to the strongest nearby channel (see CC_PeakSearch). Done after the
     // artefact check (judged on the counted frequency itself).
     {
+        ccSpotRssi = probeRssi;
+        ccPeakRssi = 0;
         const uint32_t peakF = CC_PeakSearch(resultFreq, &probeRssi);
+        if (peakF != resultFreq)
+            ccPeakRssi = probeRssi;
         // The strongest point nearby is a blocked or SKIPped transmitter:
         // this capture is only its overload leakage - ignore it entirely
         // (otherwise every leak around a strong local carrier locks).
@@ -1595,6 +1589,9 @@ static void CC_ProcessResult(void)
         if (CC_IsBlocked(peakF) || (ccSkipFreq != 0 && skd <= (int32_t)CC_CONSISTENT_TOL)) {
             ccHintMsg = "LEAK - SKIP";
             ccHintMs  = 800;
+            // leakage of the skipped carrier keeps its skip alive
+            if (ccSkipFreq != 0 && skd <= (int32_t)CC_CONSISTENT_TOL && ccSkipMs < CC_SKIP_QUIET_MS)
+                ccSkipMs = CC_SKIP_QUIET_MS;
             ccLastHitCount = 0;
             ccLastHitFreq  = 0;
             ccCooldownMs   = CC_VERIFY_COOLDOWN_MS;
@@ -1719,15 +1716,14 @@ static void CC_SaveConfig(void)
     SPECTRUM_SaveParams();
 }
 
-// Live DynSQL adjustment from the UP/DOWN keys (no menu). This is the same
-// shared KA52M DynSQL capture threshold the spectrum uses (steps 1 up to 20,
-// then 5; 50 = OFF wraps). Raising it makes the radio ignore weaker signals;
-// lowering it lets weaker signals through. The new value takes effect
+// Live minimum-dBm adjustment from the UP/DOWN keys (1 dB per step, held keys
+// repeat). Raising it makes the radio ignore weaker signals; lowering it lets
+// weaker signals through (never closer than 3 dB to the noise floor). The new value takes effect
 // immediately, but is only written to flash once the user stops pressing (see
 // ccThrSaveMs) so a held key cannot wear the EEPROM.
 static void CC_AdjustThreshold(int8_t dir)
 {
-    SPECTRUM_AdjustDynSql(dir);
+    ccMinDbm = MinDbmStep(ccMinDbm, dir);
 
     CC_SquelchFromConfig();
     if (ccLocked) CC_OpenAudio(true);
@@ -1787,6 +1783,18 @@ static void CC_Render(void)
         CC_PrintSmallBoldRight(st, 128);
         if (ccDimLevel == 3)   // backlight forced always-on (F key)
             UI_PrintStringSmallNormal("*", 80, 0, 0);
+    }
+
+    // ---- Row 1: level at which it was spotted, and after FIND PEAK ------
+    //   "SPOT -95dBm"              counted frequency only
+    //   "SPOT -95  PEAK -78dBm"    moved to a stronger channel
+    if (!browsing && ccSpotRssi != 0 && (ccLocked || ccPeakBusy || ccSeenFreq != 0)) {
+        const int spot = (int)(ccSpotRssi >> 1) - 160;
+        if (ccPeakRssi != 0)
+            snprintf(line, sizeof(line), "SP%d PEAK%ddBm", spot, (int)(ccPeakRssi >> 1) - 160);
+        else
+            snprintf(line, sizeof(line), "SPOT %ddBm", spot);
+        UI_PrintStringSmallNormal(line, 0, 0, 1);
     }
 
     // ---- Rows 2-3: big frequency ----------------------------------------
@@ -1864,13 +1872,10 @@ static void CC_Render(void)
     // Row 6 (bottom) always shows the current DynSQL capture threshold, like
     // the vendor status row: D<n>, or DYN while 50 = OFF. It shows the DSQL
     // popup form briefly while adjusted.
-    if (ccThrHintMs > 0) {
-        if (SPECTRUM_GetDynSql() == 50) snprintf(line, sizeof(line), "DSQL: OFF<");
-        else snprintf(line, sizeof(line), "DSQL: %d<", (int)SPECTRUM_GetDynSql());
-    } else {
-        if (SPECTRUM_GetDynSql() == 50) snprintf(line, sizeof(line), "DYN");
-        else snprintf(line, sizeof(line), "D%d", (int)SPECTRUM_GetDynSql());
-    }
+    if (ccThrHintMs > 0)
+        snprintf(line, sizeof(line), "MIN %ddBm<", (int)ccMinDbm);
+    else
+        snprintf(line, sizeof(line), "%ddBm", (int)ccMinDbm);
     UI_PrintStringSmallNormal(line, 0, 0, 6);
 
     // Row 6 right: what is being received/scanned right now.
@@ -2138,7 +2143,9 @@ static bool CC_HandleKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
             // resume scanning without adding it to any list. PTT does the same
             // (TX is disabled in this build, so PTT is repurposed to skip).
             ccDiscoveryView = 0;
-            ccSkipFreq = ccLocked ? ccFoundFreq : ccLastHitFreq;
+            // not locked: the frequency on screen (last hit, else SEEN one);
+            // ccLastHitFreq alone is zeroed on most paths, so SKIP often did nothing
+            ccSkipFreq = ccLocked ? ccFoundFreq : (ccLastHitFreq ? ccLastHitFreq : ccSeenFreq);
             ccSkipMs = CC_SKIP_QUIET_MS;
             CC_Release();
             ccLastHitCount = 0;
@@ -2160,7 +2167,7 @@ static bool CC_HandleKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
             {
                 uint32_t f = (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount)
                                  ? ccDiscovery[ccDiscoveryView - 1]
-                                 : (ccLocked ? ccFoundFreq : ccLastHitFreq);
+                                 : (ccLocked ? ccFoundFreq : (ccLastHitFreq ? ccLastHitFreq : ccSeenFreq));
                 if (f != 0) {
                     CC_Block(f);
                     ccHintMsg = "BLOCKED";
@@ -2231,6 +2238,10 @@ void APP_RunCloseCall(void)
     ccAirSweepQuietMs  = 0;
     memset(ccFailLedger, 0, sizeof(ccFailLedger));
     ccSkipStreak = 0;
+    ccSkipFreq = 0;
+    ccSkipMs = 0;
+    ccSpotRssi = 0;
+    ccPeakRssi = 0;
     ccStaleMatchStreak = 0;
     ccCapFreq = 0;
     ccCapStreak = 0;
@@ -2263,16 +2274,17 @@ void APP_RunCloseCall(void)
     CC_ApplyDim();
     BACKLIGHT_Update();
 
-    // The capture threshold is the shared KA52M DynSQL value (D10 default,
-    // UP/DOWN adjusts it here as well, persisted with the spectrum params);
-    // nothing threshold-related is loaded from the Close Call fields.
+    // The capture threshold is the Close Call minimum dBm (UP/DOWN adjusts it,
+    // persisted in the CC params record, see SPECTRUM_GateRaw).
     CC_SquelchFromConfig();
 
     CC_OpenAudio(false);
     CC_ArmScan();
 
     uint32_t displayTimer = 0;
-    KEY_Code_t lastKey = KEY_INVALID;
+    // A key still held from the entry (PTT / MENU that opened Close Call)
+    // must not fire as a fresh press (PTT = SKIP) on the first loop pass.
+    KEY_Code_t lastKey = KEYBOARD_GetKey();
     uint16_t   holdCounter = 0;
 
     while (ccRunning) {
@@ -2303,7 +2315,17 @@ void APP_RunCloseCall(void)
 
         if (ccCooldownMs >= 20) ccCooldownMs -= 20; else ccCooldownMs = 0;
         if (ccArmSettleMs >= 20) ccArmSettleMs -= 20; else ccArmSettleMs = 0;
-        if (ccSkipMs >= 20) ccSkipMs -= 20; else ccSkipMs = 0;
+        // A SKIP expires when its quiet window runs out without being refreshed
+        // by the carrier (re-captures / leakage refresh it). Before, the
+        // window was counted down but never acted on: a skipped channel stayed
+        // ignored for the whole session.
+        if (ccSkipMs >= 20) {
+            ccSkipMs -= 20;
+        } else if (ccSkipMs != 0 || ccSkipFreq != 0) {
+            ccSkipMs = 0;
+            ccSkipFreq = 0;
+            ccSkipStreak = 0;
+        }
         if (ccDefMs >= 20) ccDefMs -= 20; else ccDefMs = 0;
         // Deferred threshold flash write: only once the user has stopped pressing.
         if (ccThrSaveMs >= 20) {
@@ -2447,8 +2469,12 @@ void APP_RunCloseCall(void)
             // the floor for D < 12, so plain noise counted as a carrier and
             // the lock could sit on hiss for minutes.
             const uint16_t nFloor  = air ? ccAirFloor : ccFmFloor;
-            const uint16_t dsql    = SPECTRUM_DynSqlDelta();
-            const uint16_t closeLv = nFloor ? (uint16_t)(nFloor + ((dsql / 2u) > 4u ? dsql / 2u : 4u)) : 0;
+            // close 3 dB below the open gate, but never closer than 2 dB to
+            // the noise floor
+            const uint16_t gateNow = CC_GateRssi(air);
+            uint16_t closeLv = (gateNow > 6u) ? (uint16_t)(gateNow - 6u) : 0;
+            if (nFloor && closeLv < (uint16_t)(nFloor + 4u)) closeLv = (uint16_t)(nFloor + 4u);
+            if (!nFloor) closeLv = 0;
             bool present = (closeLv == 0) || (ccRssiAvg >= closeLv);
 #ifdef ENABLE_AM_FIX
             // No airband floor learned yet (e.g. ALL preset before any probe):
@@ -2592,6 +2618,20 @@ void APP_RunCloseCall(void)
         }
     cc_after_hold:
         ;
+
+        // Battery: the normal 500 ms slice (APP_TimeSlice500ms) never runs
+        // inside this loop, so measure here and redraw the status bar.
+        {
+            static uint8_t battTicks = 0;
+            if (++battTicks >= 25) {             // 25 x 20 ms = 500 ms
+                battTicks = 0;
+                BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[gBatteryVoltageIndex++], &gBatteryCurrent);
+                if (gBatteryVoltageIndex > 3)
+                    gBatteryVoltageIndex = 0;
+                BATTERY_GetReadings(true);
+                UI_DisplayStatus();
+            }
+        }
 
         // Re-render a few times a second, and immediately while a live overlay
         // (threshold nudge or SKIP/BLOCK feedback) is showing so it is visible.

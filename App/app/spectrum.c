@@ -1209,12 +1209,14 @@ static uint16_t ScanFloorBase()
 
 static uint16_t ComputeTriggerLevel()
 {
+    // Capture gate = the user's minimum dBm (on this screen's corrected dBm
+    // scale, see Rssi2DBm), never closer than 3 dB to the tracked noise
+    // floor. No gate until the first floor is measured (no instant open).
     const uint16_t base = ScanFloorBase();
-    return (base == 0)
-               ? RSSI_MAX_VALUE
-               : (uint16_t)(base + ((scanSource == SCAN_SRC_CHANNELS)
-                                        ? SPECTRUM_DynSqlDeltaCh()
-                                        : SPECTRUM_DynSqlDelta()));
+    if (base == 0)
+        return RSSI_MAX_VALUE;
+    return SPECTRUM_GateRaw(SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS),
+                            dBmCorrTable[gRxVfo->Band], base);
 }
 
 static void AutoTriggerLevel()
@@ -1415,10 +1417,7 @@ static void UpdateRssiTriggerLevel(bool inc)
 {
     // KA52M DynSQL adjust (shared with Close Call): steps of 1 up to 20,
     // 5 above; 50 = OFF (DYN) wraps both ways. Persisted on exit.
-    if (scanSource == SCAN_SRC_CHANNELS)
-        SPECTRUM_AdjustDynSqlCh(inc ? 1 : -1);
-    else
-        SPECTRUM_AdjustDynSql(inc ? 1 : -1);
+    SPECTRUM_AdjustMinDbm(scanSource == SCAN_SRC_CHANNELS, inc ? 1 : -1);
     // Apply immediately: the release threshold and the next open gate must
     // follow the new D without waiting for the next sweep end.
     settings.rssiTriggerLevel = ComputeTriggerLevel();
@@ -1971,14 +1970,9 @@ static void DrawStatus()
     // needs a much higher D than a band sweep); everything else shares the
     // D value with Close Call. 50 = OFF (DYN) uses the fallback delta; the
     // arrow shows the current sweep direction.
-    uint16_t dynSql = (scanSource == SCAN_SRC_CHANNELS)
-                          ? SPECTRUM_GetDynSqlCh()
-                          : SPECTRUM_GetDynSql();
-    if (dynSql == 50)
-        sprintf(String, "DYN %c", scanForward ? '>' : '<');
-    else
-        sprintf(String, "D%d %c", dynSql, scanForward ? '>' : '<');
-    
+    // Minimum capture level (dBm) - UP/DOWN-style adjust via the trigger keys.
+    sprintf(String, "%ddB", (int)SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS));
+
     GUI_DisplaySmallest(String, 0, 1, true, true);
 
     BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[gBatteryCheckCounter++ % 4],
