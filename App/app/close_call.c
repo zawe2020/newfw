@@ -1280,6 +1280,48 @@ static bool CC_AirSweepTick(void)
     return true;
 }
 
+// Peak search ("best signal"): the counter reports the frequency it counted,
+// which is not always the channel carrying the strongest signal (adjacent
+// transmitter, intermod/image, a capture taken while the carrier was keying
+// up). Step the receiver over +-50 kHz on the channel raster around the
+// capture (12.5 kHz FM, 8.33 kHz airband) and move the lock to the strongest
+// channel when it is clearly (>= 3 dB) stronger than the captured one.
+// The receiver is left configured exactly like CC_ProbeRssi left it.
+#define CC_PEAK_SPAN_HZ10   5000u   // +-50 kHz (10 Hz units)
+#define CC_PEAK_BETTER      6       // 3 dB in REG_67 units
+#define CC_PEAK_SETTLE_US   5000
+static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
+{
+    const bool air = CC_IsAirbandForFreq(f);
+    const uint32_t centre = CC_SnapToRaster(f);
+    const uint32_t step = air ? 833u : 1250u;
+    const int span = (int)(CC_PEAK_SPAN_HZ10 / step);
+
+    uint32_t bestF = f;
+    uint16_t bestR = *pRssi;
+    for (int k = -span; k <= span; k++) {
+        if (k == 0) continue;
+        const uint32_t fk = (uint32_t)((int32_t)centre + k * (int32_t)step);
+        if (!CC_PresetInRange(ccPreset, fk) || CC_IsBlocked(fk)) continue;
+        if (CC_IsAirbandForFreq(fk) != air) continue;      // same receiver setup only
+        CC_Retune(fk);
+        SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
+        uint16_t r = BK4819_GetRSSI();
+        SYSTICK_DelayUs(1000);
+        { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > r) r = r2; }
+        if (r > bestR) { bestR = r; bestF = fk; }
+    }
+    if (bestF != f && bestR >= (uint16_t)(*pRssi + CC_PEAK_BETTER)) {
+        CC_Retune(bestF);
+        SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
+        *pRssi = bestR;
+        return bestF;
+    }
+    CC_Retune(f);
+    SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
+    return f;
+}
+
 static void CC_ProcessResult(void)
 {
     // Back off after a failed verify: without this a steady carrier on a
@@ -1476,7 +1518,7 @@ static void CC_ProcessResult(void)
     // Strongest-first arbitration (user request): probe the capture cheaply and
     // defer it when a fresh, clearly stronger candidate is already waiting - the
     // strong carrier gets verified and locked first on its next capture.
-    const uint16_t probeRssi = CC_ProbeRssi(resultFreq);
+    uint16_t probeRssi = CC_ProbeRssi(resultFreq);
 
     // A capture on an exact 13 MHz multiple is only the counter's own artefact
     // if nothing is actually there. Judge it on the probe, not on its digits, so
@@ -1490,6 +1532,19 @@ static void CC_ProcessResult(void)
             ccFirstUHF = !ccFirstUHF;
         CC_RestartCounter();
         return;
+    }
+
+    // Move to the strongest nearby channel (see CC_PeakSearch). Done after the
+    // artefact check (judged on the counted frequency itself).
+    {
+        const uint32_t peakF = CC_PeakSearch(resultFreq, &probeRssi);
+        if (peakF != resultFreq) {
+            resultFreq = peakF;
+            if (CC_IsBlocked(resultFreq)) {          // defensive: never lock a blocked one
+                CC_RestartCounter();
+                return;
+            }
+        }
     }
 
     // Record every counter capture that survives the filters so the scrollable
