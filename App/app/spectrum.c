@@ -846,8 +846,14 @@ uint16_t GetRssi()
 // airband channels) the wait above ran its full 50 register reads on every
 // step - the bulk of the sweep time. RSSI does not depend on it; the
 // discarded first read still covers the PLL/AGC settle after the retune.
+// NOTE: the wait was ALSO the settle time after the retune - without any
+// delay REG_67 is not valid yet (V0.0.42: empty spectrum). Use a fixed,
+// short settle instead of the open-ended wait (the Close Call airband sweep
+// uses 1.2 ms the same way).
+#define SWEEP_SETTLE_US 1500
 static uint16_t GetRssiSweep(void)
 {
+    SYSTICK_DelayUs(SWEEP_SETTLE_US);
     BK4819_GetRSSI();
     return BK4819_GetRSSI();
 }
