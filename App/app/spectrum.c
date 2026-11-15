@@ -75,7 +75,85 @@ static KeyboardState kbd = {KEY_INVALID, KEY_INVALID, 0};
 static bool menuKeyPendingShort = false;
 static bool menuKeyLongHandled = false;
 
-static uint32_t blacklistFreqs[32];      // SIDE1-blocked frequencies (10 Hz units)
+static uint32_t blacklistFreqs[32];
+
+// ---- Permanent block list (survives reboots) -----------------------------
+// SIDE1 blocks in the spectrum are stored in flash at USER_BLOCK_ADDR (free
+// space in the settings sector, outside every CHIRP-mapped struct) and are
+// honoured by the spectrum AND Close Call. MENU long-press in the spectrum
+// (reset to defaults) clears the list.
+#define USER_BLOCK_ADDR   0x00A200u
+#define USER_BLOCK_MAGIC  0x314C4255u   // "UBL1"
+#define USER_BLOCK_MAX    24
+#define BLOCK_TOL         100u          // +-1 kHz (10 Hz units)
+static uint32_t userBlocks[USER_BLOCK_MAX];
+static uint8_t  userBlockCount = 0;
+static bool     userBlocksLoaded = false;
+
+// Receiver-internal spurs ("birdies") that land on airband voice channels:
+// the 24 MHz MCU clock x5 = 120.000 MHz is heard as a steady tone.
+static const uint32_t knownSpurs[] = {
+    12000000u,  // 120.000 MHz  (24 MHz x 5)
+};
+
+void SPECTRUM_LoadUserBlocks(void)
+{
+    uint32_t buf[1 + USER_BLOCK_MAX];
+    PY25Q16_ReadBuffer(USER_BLOCK_ADDR, buf, sizeof(buf));
+    userBlockCount = 0;
+    if (buf[0] == USER_BLOCK_MAGIC) {
+        for (uint8_t i = 0; i < USER_BLOCK_MAX; i++) {
+            const uint32_t f = buf[1 + i];
+            if (f >= 1400000u && f <= 116000000u)
+                userBlocks[userBlockCount++] = f;
+        }
+    }
+    userBlocksLoaded = true;
+}
+
+static void SaveUserBlocks(void)
+{
+    uint32_t buf[1 + USER_BLOCK_MAX];
+    memset(buf, 0xFF, sizeof(buf));
+    buf[0] = USER_BLOCK_MAGIC;
+    for (uint8_t i = 0; i < userBlockCount; i++)
+        buf[1 + i] = userBlocks[i];
+    PY25Q16_WriteBuffer(USER_BLOCK_ADDR, buf, sizeof(buf), false);
+}
+
+static bool NearAny(uint32_t f, const uint32_t *list, uint8_t n)
+{
+    for (uint8_t i = 0; i < n; i++) {
+        const uint32_t d = (f > list[i]) ? f - list[i] : list[i] - f;
+        if (d <= BLOCK_TOL) return true;
+    }
+    return false;
+}
+
+// Permanently excluded: user blocks + known internal spurs (+-1 kHz).
+bool SPECTRUM_IsPermanentlyBlocked(uint32_t f)
+{
+    if (!userBlocksLoaded) SPECTRUM_LoadUserBlocks();
+    return NearAny(f, userBlocks, userBlockCount) ||
+           NearAny(f, knownSpurs, (uint8_t)ARRAY_SIZE(knownSpurs));
+}
+
+static void AddUserBlock(uint32_t f)
+{
+    if (f == 0 || NearAny(f, userBlocks, userBlockCount)) return;
+    if (userBlockCount >= USER_BLOCK_MAX) {          // full: drop the oldest
+        memmove(&userBlocks[0], &userBlocks[1], (USER_BLOCK_MAX - 1) * sizeof(uint32_t));
+        userBlockCount = USER_BLOCK_MAX - 1;
+    }
+    userBlocks[userBlockCount++] = f;
+    SaveUserBlocks();
+}
+
+static void ClearUserBlocks(void)
+{
+    userBlockCount = 0;
+    SaveUserBlocks();
+}      // SIDE1-blocked frequencies (10 Hz units)
 static uint8_t  blacklistFreqsCount = 0;
 
 const char *const bwOptions[] = {"25", "12.5", "6.25"};
@@ -244,8 +322,8 @@ static const uint32_t airbandDataFreqs[] = {
 // a data/interference carrier sits dead flat. If the RSSI spread over
 // STEADY_TICKS listen ticks (~3 s) stays within STEADY_SPREAD raw units, the
 // frequency is blocked for the session and the scan moves on.
-#define STEADY_TICKS   9
-#define STEADY_SPREAD  3    // 1.5 dB
+#define STEADY_TICKS   8
+#define STEADY_SPREAD  4    // 2 dB
 static uint16_t steadyMin = 0xFFFF, steadyMax = 0;
 static uint8_t  steadyCount = 0;
 static const SpectrumPreset_t *requestedPreset = 0;
@@ -1267,6 +1345,7 @@ static void ResetSpectrumToDefaults()
     scanFloor = 0;
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
     blacklistFreqsCount = 0;
+    ClearUserBlocks();
 
     // Keep frequency/range unchanged; recompute move step from fresh scan params.
     settings.frequencyChangeStep = GetBW() >> 1;
@@ -1578,16 +1657,18 @@ static bool IsBlacklistedFreq(uint32_t freq)
     for (uint8_t i = 0; i < blacklistFreqsCount; i++)
         if (blacklistFreqs[i] == freq)
             return true;
-    return false;
+    return SPECTRUM_IsPermanentlyBlocked(freq);
 }
 
 // SIDE1: block the frequency on screen — the locked carrier while listening,
 // otherwise the step the sweep is currently on. Blocked frequencies are
 // skipped (kept blank) for the rest of this spectrum session; MENU
 // long-press (reset defaults) or a new spectrum entry clears the list.
-static void Blacklist()
+static void BlockFreq(bool permanent)
 {
     const uint32_t freq = (isListening || currentState == STILL) ? peak.f : scanInfo.f;
+    if (permanent)
+        AddUserBlock(freq);
 
     if (freq != 0 && !IsBlacklistedFreq(freq) &&
         blacklistFreqsCount < ARRAY_SIZE(blacklistFreqs))
@@ -2209,7 +2290,7 @@ static void OnKeyDown(uint8_t key) {
 #endif
         break;
     case KEY_SIDE1:
-        Blacklist();
+        BlockFreq(true);    // SIDE1: user block, remembered across reboots
         break;
     case KEY_5:
 #ifdef ENABLE_SCAN_RANGES
@@ -2875,7 +2956,7 @@ static void UpdateListening()
         {
             if ((uint16_t)(steadyMax - steadyMin) <= STEADY_SPREAD)
             {
-                Blacklist();   // blocks peak.f, releases RX, restarts sweep
+                BlockFreq(false);  // session only: blocks peak.f, releases RX, restarts sweep
                 return;
             }
             steadyMin   = scanInfo.rssi;
@@ -3061,6 +3142,7 @@ void APP_RunSpectrum()
     blacklistFreqsCount = 0;
     bandMenuOpen = false;
     lastSweepMs = 0;
+    SPECTRUM_LoadUserBlocks();
     // No stale gate from the EEPROM: the first sweep must learn the noise
     // floor before anything can open (prevents an instant noise-open).
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;

@@ -26,6 +26,7 @@
 // hold on it.
 
 #include "close_call.h"
+#include "app/spectrum.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -294,7 +295,16 @@ static uint16_t ccAgeMs        = 0;     // time since the last counter hit / loc
 static uint16_t ccThrHintMs    = 0;     // transient "DSQL: n" overlay timer
 static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKIP/BLOCK)
 static uint16_t ccHintMs       = 0;     // transient message timer
-static uint16_t ccSilentMs     = 0;     // sustained inaudible time while locked
+static uint16_t ccSilentMs     = 0;
+// Steady-carrier detector while holding: a voice carrier's level moves with
+// the modulation every few ms; a birdie / data / interference carrier
+// (heard as a tone or plain hiss) stays flat. Flat for CC_STEADY_MS -> block
+// (session) and move on.
+#define CC_STEADY_MS      2500u
+#define CC_STEADY_SPREAD  3       // 1.5 dB in REG_67 units
+static uint16_t ccSteadyMin    = 0xFFFF;
+static uint16_t ccSteadyMax    = 0;
+static uint16_t ccSteadyMs     = 0;     // sustained inaudible time while locked
 static uint16_t ccLiveRssi     = 0;     // raw REG_67 sample for the live dBm row
 static uint16_t ccAirFloor    = 0;      // airband AM noise floor (REG_67 at max gain);
                                         // 0 = not measured yet (gate permissive)
@@ -507,6 +517,8 @@ static void CC_SavePersisted(void)
 
 static bool CC_IsBlocked(uint32_t f)
 {
+    // spectrum SIDE1 blocks (flash) + known internal spurs (120.000 MHz)
+    if (SPECTRUM_IsPermanentlyBlocked(f)) return true;
     for (uint8_t i = 0; i < ccBlockedCount; i++) {
         int32_t d = (int32_t)ccBlocked[i] - (int32_t)f;
         if (d < 0) d = -d;
@@ -1096,6 +1108,9 @@ static void CC_LockOn(uint32_t freq)
     ccToneType  = CC_LOG_TONE_NONE;
     ccToneCode  = 0;
     ccTonePeekMs = CC_TONE_PEEK_MS;   // re-settle the detector for this carrier
+    ccSteadyMin = 0xFFFF;
+    ccSteadyMax = 0;
+    ccSteadyMs  = 0;
     // A captured signal is an event: wake the screen to full and restart the
     // idle timer, exactly like a key press. After it ends the 30 s auto-dim runs.
     // Always-on (level 3) is the user's explicit choice and is left untouched.
@@ -1216,7 +1231,8 @@ static bool CC_AirSweepTick(void)
         const uint16_t r = BK4819_GetRSSI();
         CC_AirFloorFeed(r);
         if (ccAirFloor > 0 && r >= (uint16_t)(ccAirFloor + SPECTRUM_DynSqlDelta()) &&
-            r > ccAirSweepBestRssi) {
+            r > ccAirSweepBestRssi && !CC_IsBlocked(ccAirSweepNext) &&
+            !(ccSkipFreq != 0 && ccAirSweepNext == ccSkipFreq)) {
             ccAirSweepBestRssi = r;
             ccAirSweepBestF    = ccAirSweepNext;
         }
@@ -2199,6 +2215,32 @@ void APP_RunCloseCall(void)
                 if (ccTonePeekMs >= 20) ccTonePeekMs -= 20; else ccTonePeekMs = 0;
             } else {
                 CC_TonePoll();
+            }
+
+            // Flat carrier (tone / hiss / data) -> not a voice: block & move on.
+            // AM only: an FM carrier is constant-envelope, voice or not.
+            if (CC_IsAirbandForFreq(ccFoundFreq) && ccLockMs > 300u && rssi != 0) {
+                if (rssi < ccSteadyMin) ccSteadyMin = rssi;
+                if (rssi > ccSteadyMax) ccSteadyMax = rssi;
+                ccSteadyMs += 20;
+                if (ccSteadyMs >= CC_STEADY_MS) {
+                    if ((uint16_t)(ccSteadyMax - ccSteadyMin) <= CC_STEADY_SPREAD) {
+                        CC_Block(ccFoundFreq);
+                        ccHintMsg = "NO VOICE";
+                        ccHintMs  = 1000;
+                        CC_Release();
+                        ccLastHitCount = 0;
+                        ccLastHitFreq = 0;
+                        ccQualifyMs = 0;
+                        ccGoneMs = 0;
+                        ccLogged = false;
+                        CC_ArmScan();
+                        goto cc_after_hold;
+                    }
+                    ccSteadyMin = rssi;
+                    ccSteadyMax = rssi;
+                    ccSteadyMs  = 0;
+                }
             }
 
             // "Gone" = the carrier has dropped CC_RELEASE_MARGIN below the

@@ -187,6 +187,8 @@ typedef struct PeakInfo
 void APP_RunSpectrum(void);
 void APP_RunSatcomSpectrum(void);
 void APP_RunAirbandSpectrum(void);
+void SPECTRUM_LoadUserBlocks(void);
+bool SPECTRUM_IsPermanentlyBlocked(uint32_t f);
 void APP_RunPmrSpectrum(void);
 void SPECTRUM_SetScanSource(uint8_t source);
 void ClearSettings(void);
