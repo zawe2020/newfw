@@ -265,7 +265,7 @@ static uint8_t CC_PresetSlowGate(uint8_t p)
 // ============================================================
 // State
 // ============================================================
-static uint8_t  ccPreset      = CC_PRESET_VHF;
+static uint8_t  ccPreset      = CC_PRESET_ALL;  // default: everything 118-470 MHz
 static bool     ccRunning     = false;
 static bool     ccFirstUHF    = false;  // when a preset spans both paths
 
@@ -461,7 +461,7 @@ void SPECTRUM_SaveParams(void)
     rec[4] = (uint8_t)ccDynSql;
     rec[5] = (uint8_t)ccDynSqlOff;
     rec[6] = (uint8_t)ccDynSqlCh;
-    rec[7] = 0;
+    rec[7] = (uint8_t)(ccPreset + 1);   // 0 / 0xFF = never saved
     PY25Q16_WriteBuffer(CC_PARAMS_ADDR, rec, sizeof(rec), false);
 }
 
@@ -475,6 +475,8 @@ void SPECTRUM_LoadParams(void)
         ccDynSql    = rec[4];
         ccDynSqlOff = rec[5];
         ccDynSqlCh  = (rec[6] <= 50) ? rec[6] : ccDynSql;
+        if (rec[7] >= 1 && rec[7] <= CC_PRESET_COUNT)
+            ccPreset = (uint8_t)(rec[7] - 1);
     }
 }
 
@@ -489,9 +491,10 @@ static uint16_t CC_GateRssi(bool air)
 
 static void CC_LoadPersisted(void)
 {
-    if (gEeprom.field8_0xb < CC_PRESET_COUNT) {
-        ccPreset = gEeprom.field8_0xb;
-    }
+    // The band preset is persisted in the CC/DynSQL flash record (rec[7]),
+    // read by SPECTRUM_LoadParams below. (It used to live in a RAM-only
+    // gEeprom field that was never written to flash, so every reboot fell
+    // back to index 0 = AIR.)
     // The capture threshold is the Close Call-owned KA52M DynSQL value,
     // persisted in its own flash record (UP/DOWN adjusts it here).
     SPECTRUM_LoadParams();
@@ -499,7 +502,7 @@ static void CC_LoadPersisted(void)
 
 static void CC_SavePersisted(void)
 {
-    gEeprom.field8_0xb = ccPreset;
+    // persisted by SPECTRUM_SaveParams() (rec[7]), called right after
 }
 
 static bool CC_IsBlocked(uint32_t f)
