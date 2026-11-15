@@ -298,6 +298,9 @@ static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKI
 static uint16_t ccHintMs       = 0;     // transient message timer
 static uint16_t ccSilentMs     = 0;
 static uint16_t ccRssiAvg      = 0;     // smoothed level while holding
+static bool     ccPeakBusy     = false; // peak search running (UI: TUNE)
+static uint32_t ccPeakProbeF   = 0;     // channel being measured right now
+static char     ccPeakHint[16];         // "PEAK +40.0k" after a move
 static bool     ccFmQuiet      = false; // FM noise meter says "carrier"
 static bool     ccAudioOn      = false; // soft-squelch speaker state
 // Steady-carrier detector while holding: a voice carrier's level moves with
@@ -1280,38 +1283,76 @@ static bool CC_AirSweepTick(void)
     return true;
 }
 
-// Peak search ("best signal"): the counter reports the frequency it counted,
-// which is not always the channel carrying the strongest signal (adjacent
-// transmitter, intermod/image, a capture taken while the carrier was keying
-// up). Step the receiver over +-50 kHz on the channel raster around the
-// capture (12.5 kHz FM, 8.33 kHz airband) and move the lock to the strongest
-// channel when it is clearly (>= 3 dB) stronger than the captured one.
-// The receiver is left configured exactly like CC_ProbeRssi left it.
-#define CC_PEAK_SPAN_HZ10   5000u   // +-50 kHz (10 Hz units)
-#define CC_PEAK_BETTER      6       // 3 dB in REG_67 units
+#define CC_PEAK_SPAN_HZ10   5000u   // fine search +-50 kHz (10 Hz units)
+#define CC_PEAK_BETTER      6       // move only when >= 3 dB stronger
 #define CC_PEAK_SETTLE_US   5000
-static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
-{
-    const bool air = CC_IsAirbandForFreq(f);
-    const uint32_t centre = CC_SnapToRaster(f);
-    const uint32_t step = air ? 833u : 1250u;
-    const int span = (int)(CC_PEAK_SPAN_HZ10 / step);
+// Very strong (nearby) carriers overload the front end and "leak" over
+// hundreds of kHz; the counter can then count well off the real channel
+// (~0.5 MHz seen on air) and every leak looks like a signal. Above this
+// level a coarse +-600 kHz / 25 kHz pass runs first, then the fine pass
+// around its best point: the real transmitter is the top of the hump.
+#define CC_STRONG_RSSI      200u    // -60 dBm in REG_67 units
+#define CC_COARSE_SPAN_HZ10 60000u  // +-600 kHz
+#define CC_COARSE_STEP      2500u   // 25 kHz
 
-    uint32_t bestF = f;
-    uint16_t bestR = *pRssi;
+// One pass: measure centre +- span*step (skipping the centre itself) and
+// keep the strongest reading in *pBestF / *pBestR.
+static void CC_PeakPass(uint32_t centre, uint32_t step, int span, bool air,
+                        uint32_t *pBestF, uint16_t *pBestR)
+{
     for (int k = -span; k <= span; k++) {
         if (k == 0) continue;
         const uint32_t fk = (uint32_t)((int32_t)centre + k * (int32_t)step);
-        if (!CC_PresetInRange(ccPreset, fk) || CC_IsBlocked(fk)) continue;
+        // Blocked / skipped channels ARE measured: if one of them is the top
+        // of the hump, the capture is just its leakage (caller drops it).
+        if (!CC_PresetInRange(ccPreset, fk)) continue;
         if (CC_IsAirbandForFreq(fk) != air) continue;      // same receiver setup only
+        if (((k + span) & 3) == 0) {          // show progress every 4 channels
+            ccPeakProbeF = fk;
+            CC_Render();
+        }
         CC_Retune(fk);
         SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
         uint16_t r = BK4819_GetRSSI();
         SYSTICK_DelayUs(1000);
         { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > r) r = r2; }
-        if (r > bestR) { bestR = r; bestF = fk; }
+        if (r > *pBestR) { *pBestR = r; *pBestF = fk; }
     }
+}
+
+// Peak search ("best signal"): the counter reports the frequency it counted,
+// which is not always the channel carrying the strongest signal (adjacent
+// transmitter, overload leakage, image, a capture during key-up). Find the
+// strongest channel nearby on the raster (12.5 kHz FM, 8.33 kHz airband) and
+// move the lock there when it is clearly stronger than the counted one.
+// The receiver is left configured exactly like CC_ProbeRssi left it.
+static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
+{
+    const bool air = CC_IsAirbandForFreq(f);
+    uint32_t bestF = f;
+    uint16_t bestR = *pRssi;
+
+    ccPeakBusy   = true;
+    ccPeakProbeF = f;
+    ccSeenFreq   = f;          // big digits show the capture while searching
+    CC_Render();
+
+    if (*pRssi >= CC_STRONG_RSSI)
+        CC_PeakPass(CC_SnapToRaster(f), CC_COARSE_STEP,
+                    (int)(CC_COARSE_SPAN_HZ10 / CC_COARSE_STEP), air, &bestF, &bestR);
+
+    const uint32_t fineStep = air ? 833u : 1250u;
+    CC_PeakPass(CC_SnapToRaster(bestF), fineStep,
+                (int)(CC_PEAK_SPAN_HZ10 / fineStep), air, &bestF, &bestR);
+
+    ccPeakBusy = false;
     if (bestF != f && bestR >= (uint16_t)(*pRssi + CC_PEAK_BETTER)) {
+        const int32_t d = (int32_t)bestF - (int32_t)f;      // 10 Hz units
+        const int32_t a = d < 0 ? -d : d;
+        snprintf(ccPeakHint, sizeof(ccPeakHint), "PEAK %c%ld.%ldk",
+                 d < 0 ? '-' : '+', (long)(a / 100), (long)((a % 100) / 10));
+        ccHintMsg = ccPeakHint;
+        ccHintMs  = 1500;
         CC_Retune(bestF);
         SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
         *pRssi = bestR;
@@ -1396,15 +1437,22 @@ static void CC_ProcessResult(void)
     // NOT restart the counter here - a restart costs a full settle window (the
     // "paused until you press SKIP" symptom). A fresh capture elsewhere simply
     // stops matching and scanning carries on.
+    // Captures inside the leak zone of a strong skipped carrier (+-600 kHz)
+    // keep the skip alive - they are mostly that carrier's own overload
+    // leakage (CC_PeakSearch drops those). Only a capture well away from it
+    // ends the skip.
+    bool skipExact = false;
     if (ccSkipFreq != 0) {
         int32_t skDelta = (int32_t)resultFreq - (int32_t)ccSkipFreq;
         if (skDelta < 0) skDelta = -skDelta;
-        if (skDelta > CC_CONSISTENT_TOL) {
+        if (skDelta > (int32_t)60000) {
             ccSkipFreq = 0;
             ccSkipStreak = 0;
+        } else {
+            skipExact = (skDelta <= CC_CONSISTENT_TOL);
         }
     }
-    if (ccSkipFreq != 0) {
+    if (ccSkipFreq != 0 && skipExact) {
         ccLastHitCount = 0;
         ccLastHitFreq = 0;
         // Final escalation reached: a carrier that STILL keys up on the skipped
@@ -1538,13 +1586,22 @@ static void CC_ProcessResult(void)
     // artefact check (judged on the counted frequency itself).
     {
         const uint32_t peakF = CC_PeakSearch(resultFreq, &probeRssi);
-        if (peakF != resultFreq) {
-            resultFreq = peakF;
-            if (CC_IsBlocked(resultFreq)) {          // defensive: never lock a blocked one
-                CC_RestartCounter();
-                return;
-            }
+        // The strongest point nearby is a blocked or SKIPped transmitter:
+        // this capture is only its overload leakage - ignore it entirely
+        // (otherwise every leak around a strong local carrier locks).
+        int32_t skd = (int32_t)peakF - (int32_t)ccSkipFreq;
+        if (skd < 0) skd = -skd;
+        if (CC_IsBlocked(peakF) || (ccSkipFreq != 0 && skd <= (int32_t)CC_CONSISTENT_TOL)) {
+            ccHintMsg = "LEAK - SKIP";
+            ccHintMs  = 800;
+            ccLastHitCount = 0;
+            ccLastHitFreq  = 0;
+            ccCooldownMs   = CC_VERIFY_COOLDOWN_MS;
+            CC_RestartCounter();
+            ccArmSettleMs  = CC_ARM_SETTLE_MS_FAST;
+            return;
         }
+        resultFreq = peakF;
     }
 
     // Record every counter capture that survives the filters so the scrollable
@@ -1697,8 +1754,9 @@ static void CC_FlushThresholdSave(void)
 // ============================================================
 static void CC_FormatFreq(char *buf, size_t len, uint32_t f)
 {
-    // f is in 10 Hz units: show as MHz with 4 decimals (10 Hz resolution).
-    snprintf(buf, len, "%u.%04u", (unsigned)(f / 100000u), (unsigned)(f % 100000u));
+    // f is in 10 Hz units: MHz with 5 decimals (10 Hz resolution). The old
+    // "%04u" padding showed 446.00625 as "446.0625" (any x.0xxxx MHz).
+    snprintf(buf, len, "%u.%05u", (unsigned)(f / 100000u), (unsigned)(f % 100000u));
 }
 
 static void CC_Render(void)
@@ -1724,7 +1782,8 @@ static void CC_Render(void)
         //  SEEN = detected, not strong enough to lock
         //  SCAN = searching
         const char *st;
-        if (ccLocked)             st = (ccGoneMs > 0) ? "WAIT" : (ccSilentMs > 0) ? "WEAK" : "RX";
+        if (ccPeakBusy)           st = "TUNE";
+        else if (ccLocked)        st = (ccGoneMs > 0) ? "WAIT" : (ccSilentMs > 0) ? "WEAK" : "RX";
         else if (ccSeenFreq != 0) st = "SEEN";
         else                      st = "SCAN";
         CC_PrintSmallBoldRight(st, 128);
@@ -1750,7 +1809,13 @@ static void CC_Render(void)
     if (browsing)       shownRssi = ccDiscoveryRssi[ccDiscoveryView - 1];
     else if (ccLocked)  shownRssi = ccRssiAvg ? ccRssiAvg : ccRssi;
     else                shownRssi = ccLiveRssi;
-    if (shownRssi != 0) {
+    if (ccPeakBusy && !browsing) {
+        // row 4 shows the channel being measured right now
+        char pf[16];
+        CC_FormatFreq(pf, sizeof(pf), ccPeakProbeF);
+        snprintf(line, sizeof(line), "@%s", pf);
+        UI_PrintStringSmallNormal(line, 0, 0, 4);
+    } else if (shownRssi != 0) {
         const int dbm = (int)(shownRssi >> 1) - 160;
         snprintf(line, sizeof(line), "%ddBm", dbm);
         UI_PrintStringSmallNormal(line, 0, 0, 4);
@@ -1763,7 +1828,10 @@ static void CC_Render(void)
     }
 
     // ---- Row 5: hint, or what we are hearing -----------------------------
-    if (ccHintMs > 0 && ccHintMsg) {
+    if (ccPeakBusy && !browsing) {
+        // searching the strongest channel around the capture
+        UI_PrintStringSmallNormal("FINDING PEAK", 0, 0, 5);
+    } else if (ccHintMs > 0 && ccHintMsg) {
         UI_PrintStringSmallNormal((char *)ccHintMsg, 0, 0, 5);
     } else if (ccLocked && !browsing) {
         char id[16] = "";
