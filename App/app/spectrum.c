@@ -54,7 +54,6 @@ struct FrequencyBandInfo
 const uint16_t RSSI_MAX_VALUE = 65535;
 
 static uint32_t initialFreq;
-static uint32_t satcomCenter = 0; // nonzero: APP_RunSatcomSpectrum preset center
 static char String[32];
 
 static bool isInitialized = false;
@@ -136,13 +135,18 @@ static void SaveUserBlocks(void)
     PY25Q16_WriteBuffer(USER_BLOCK_ADDR, buf, sizeof(buf), false);
 }
 
-static bool NearAny(uint32_t f, const uint32_t *list, uint8_t n)
+static bool NearAnyTol(uint32_t f, const uint32_t *list, uint8_t n, uint32_t tol)
 {
     for (uint8_t i = 0; i < n; i++) {
         const uint32_t d = (f > list[i]) ? f - list[i] : list[i] - f;
-        if (d <= BLOCK_TOL) return true;
+        if (d <= tol) return true;
     }
     return false;
+}
+
+static bool NearAny(uint32_t f, const uint32_t *list, uint8_t n)
+{
+    return NearAnyTol(f, list, n, BLOCK_TOL);
 }
 
 // Permanently excluded: user blocks + known internal spurs (+-1 kHz).
@@ -264,8 +268,17 @@ static AutoSensitivityProfile autoSensitivity = AUTO_SENS_NORMAL;
 static uint8_t listenLowCount = 0;
 static uint16_t listenPrevRssi = RSSI_MAX_VALUE;
 #define NOISE_LVL_OFF       48   // stock KA52M NOISE LVL default (0..127)
-#define NOISE_RELEASE_TICKS 3    // ~1 s of continuous static => release
+#define NOISE_RELEASE_TICKS 10   // 10 x 100 ms of continuous static => release
+#define NOISE_RECHECK_MS    100  // re-check period while muted on static
+#define NOISE_SKIP_TICKS    3000 // 30 s (10 ms systick): skip a released static carrier
 static uint8_t noiseHighCount = 0;
+// Carriers released for sustained static (digital/encrypted, dead carriers):
+// skipped for NOISE_SKIP_TICKS so the sweep does not re-lock on them every
+// pass ("ttgg ttgg"). Time-limited, so a later voice call there is heard.
+static uint32_t noiseSkipF[4];
+static uint32_t noiseSkipUntil[4];
+static uint8_t  noiseSkipNext = 0;
+static uint32_t lastNoiseRelF = 0;   // 1st static release only remembers it
 static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 
 // --- KA52M DynSQL gate + sweep sources -----------------------------------
@@ -333,7 +346,33 @@ static const SpectrumPreset_t presetUhf = {
     40000000u, 47000000u, "UHF", S_STEP_25_0kHz, MODULATION_FM, BK4819_FILTER_BW_NARROW};
 // REG_43 for the UHF survey sweep: RF filter 5.5 kHz (x2 in 25k mode = widest)
 #define UHF_SURVEY_REG43 0x7628u
+// SATCOM: all satellite downlinks a handheld can hear, one band per UP/DOWN.
+// Swept like the UHF survey (25 kHz raster, widest measuring filter, lock
+// fine-tuned +-6.25/12.5 kHz) and listened on wide FM with AFC forced on so
+// Doppler / off-raster carriers stay centred.
+static const SpectrumPreset_t presetSatcom = {
+    24300000u, 27000000u, "MILSAT", S_STEP_25_0kHz, MODULATION_FM, BK4819_FILTER_BW_WIDE};
+static const struct { uint32_t start, stop; char name[12]; } satcomBands[] = {
+    {24300000u, 27000000u, "MILSAT"},    // UHF MILSATCOM downlinks (UFO/FLTSAT)
+    {14580000u, 14600000u, "SAT 2M"},    // amateur sats + ISS 145.800 FM
+    {43500000u, 43800000u, "SAT 70CM"},  // amateur sat downlinks (SO-50 ...)
+    {29200000u, 31800000u, "MILSAT UP"}, // MILSATCOM uplinks (ground terminals)
+};
+
 static const SpectrumPreset_t *activePreset = 0;
+
+// UHF / SATCOM survey sweeps: coarse 25 kHz raster, widest filter, fine-tune.
+static bool IsSurveyPreset(void)
+{
+    return activePreset == &presetUhf || activePreset == &presetSatcom;
+}
+
+// UHF SCAN speed test (keys 1/7): the settle wait per sweep step, as the
+// max number of glitch-counter polls before the RSSI read. S1 = 50 = the
+// proven wait every scan uses. Lower = faster sweep; too low and the chip is
+// read before it settles (empty spectrum, false locks). Kept until power off.
+static const uint8_t uhfGuard[] = {50, 35, 25, 18, 12};
+static uint8_t uhfSpeed = 0;
 
 // ACARS data channels inside the voice part of the airband (Europe/global):
 // pre-blocked in the AIRBAND preset so the scan never stops on data bursts.
@@ -842,7 +881,7 @@ static void TuneToPeak()
     // may sit 6.25 kHz off (PMR446: 446.00625 ...) or 12.5 kHz off. Measure
     // the centre first, then 0/+-6.25/+-12.5 kHz under the narrow listen
     // filter, and move only when a neighbour is clearly stronger (>= 3 dB).
-    if (activePreset == &presetUhf)
+    if (IsSurveyPreset())
     {
         static const int16_t offs[] = {-625, 625, -1250, 1250};
         SetF(scanInfo.f);
@@ -880,7 +919,7 @@ static void DeInitSpectrum()
 
 uint16_t GetBWRegValueForScan()
 {
-    if (activePreset == &presetUhf)
+    if (IsSurveyPreset())
         return UHF_SURVEY_REG43;
     return scanStepBWRegValues[settings.scanStepIndex];
 }
@@ -888,7 +927,8 @@ uint16_t GetBWRegValueForScan()
 uint16_t GetRssi()
 {
     // Wait for glitch to settle below threshold (not just < 255)
-    uint8_t guard = 50;
+    uint8_t guard = (IsSurveyPreset() && !isListening && currentState == SPECTRUM)
+                        ? uhfGuard[uhfSpeed] : 50;
     while (guard-- && (BK4819_ReadRegister(0x63) & 0xFF) >= 200)
     {
         SYSTICK_DelayUs(1);
@@ -964,7 +1004,11 @@ static void ToggleRX(bool on)
 
     BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, on);
 
-    ToggleAudio(on);
+    // The speaker opens on the first listen tick (~25 ms), once the noise
+    // check there has seen the carrier: no burst of FM hiss on every lock.
+    // Decided there (not here) because TuneToPeak applies the channel's
+    // modulation only AFTER this call. Monitor mode opens right away.
+    ToggleAudio(on && monitorMode);
     ToggleAFDAC(on);
     ToggleAFBit(on);
 
@@ -1314,7 +1358,9 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 
     if (rssi == RSSI_MAX_VALUE)
     {
-        rssiHistory[slot] = RSSI_MAX_VALUE;
+        // shared column (large sweep): never blank it, just clear the level
+        rssiHistory[slot] =
+            (scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory)) ? 0 : RSSI_MAX_VALUE;
         return;
     }
 
@@ -1323,7 +1369,7 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
     if (scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory))
     {
         if (prev == RSSI_MAX_VALUE)
-            return;
+            prev = rssiHistory[slot] = 0;   // stale blank mark: measure again
         const uint8_t bit = (uint8_t)(1u << (slot & 7));
         if (rssi >= prev)
             rssiHistory[slot] = rssi;                        // attack: instant
@@ -1332,6 +1378,8 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
         slotTouched[slot >> 3] |= bit;                       // rest: max-hold
         return;
     }
+    if (prev == RSSI_MAX_VALUE)
+        prev = 0;                              // stale blank mark
     // Attack/decay: instant rise, fast fall for stable display
     if (rssi >= prev) {
         rssiHistory[slot] = rssi;              // Attack: instant
@@ -1724,9 +1772,25 @@ static void UpdateFreqInput(KEY_Code_t key)
 // True when the sweep must skip this frequency (SIDE1 blocklist).
 static bool IsBlacklistedFreq(uint32_t freq)
 {
-    for (uint8_t i = 0; i < blacklistFreqsCount; i++)
-        if (blacklistFreqs[i] == freq)
+    // UHF survey: the lock is fine-tuned up to +-12.5 kHz off the 25 kHz
+    // sweep raster, so a block/skip of the tuned carrier must also cover the
+    // raster step it was found on (tolerance < half a raster step).
+    const uint32_t tol = (IsSurveyPreset()) ? 1249u : 0u;
+    if (NearAnyTol(freq, blacklistFreqs, blacklistFreqsCount, tol))
+        return true;
+    for (uint8_t i = 0; i < ARRAY_SIZE(noiseSkipF); i++)
+    {
+        const uint32_t d = (freq > noiseSkipF[i]) ? freq - noiseSkipF[i] : noiseSkipF[i] - freq;
+        if (noiseSkipF[i] && d <= tol &&
+            (int32_t)(noiseSkipUntil[i] - gGlobalSysTickCounter) > 0)
             return true;
+    }
+    if (tol)
+    {
+        if (!userBlocksLoaded) SPECTRUM_LoadUserBlocks();
+        if (NearAnyTol(freq, userBlocks, userBlockCount, tol))
+            return true;
+    }
     return SPECTRUM_IsPermanentlyBlocked(freq);
 }
 
@@ -2107,6 +2171,12 @@ static void ShowChannelName(uint32_t f)
                     (unsigned)((lastSweepMs % 1000) / 100));
         GUI_DisplaySmallest(t, 96, 1, true, true);
     }
+    if (IsSurveyPreset() && nameEnd <= 80)
+    {
+        char sp[4];
+        sprintf(sp, "S%u", (unsigned)(uhfSpeed + 1));
+        GUI_DisplaySmallest(sp, 82, 1, true, true);
+    }
 
     ST7565_BlitStatusLine();
 }
@@ -2282,6 +2352,17 @@ static void OnKeyDown(uint8_t key) {
         default:
             break;
         }
+        return;
+    }
+
+    if (IsSurveyPreset() && (key == KEY_1 || key == KEY_7))
+    {
+        // UHF SCAN: 1 = faster, 7 = slower (safer); shown as S1..S5
+        if (key == KEY_1 && uhfSpeed + 1u < ARRAY_SIZE(uhfGuard)) uhfSpeed++;
+        if (key == KEY_7 && uhfSpeed > 0) uhfSpeed--;
+        lastSweepMs  = 0;
+        newScanStart = true;
+        redrawStatus = true;
         return;
     }
 
@@ -2746,16 +2827,22 @@ static bool HandleUserInput()
 static void Scan()
 {
     uint8_t slot = GetHistorySlot(scanInfo.i);
+    const bool shared = scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory);
 
-    // Blocked frequencies never get measured: their history slot stays
-    // RSSI_MAX_VALUE so the renderer keeps the column blank.
+    // Blocked frequencies never get measured. With one step per column the
+    // column stays blank (RSSI_MAX_VALUE). In large sweeps a column holds
+    // several steps: only the blocked step is skipped - blanking the column
+    // stopped its other (voice) channels from ever being measured, e.g. the
+    // airband channels next to 120.000/130.000 and the ACARS frequencies.
     if (IsBlacklistedFreq(scanInfo.f))
     {
-        rssiHistory[slot] = RSSI_MAX_VALUE;
+        if (!shared)
+            rssiHistory[slot] = RSSI_MAX_VALUE;
         return;
     }
 
-    if (rssiHistory[slot] != RSSI_MAX_VALUE)
+    // (a stale blank mark - e.g. an expired 30 s static skip - is
+    // overwritten by the measurement)
     {
         SetFScan(scanInfo.f);
         Measure();
@@ -3029,10 +3116,10 @@ static void UpdateListening()
     // FM (PMR446 etc.): mute the speaker right away while the chip reports
     // static, instead of playing ~1 s of hiss before the release below.
     // Monitor mode keeps the audio open on purpose.
-    if (!monitorMode && settings.modulationType == MODULATION_FM)
-        ToggleAudio(!noiseHigh);
+    ToggleAudio(monitorMode || !noiseHigh);   // noiseHigh is never set for AM
 
     bool keepListening = monitorMode;
+    bool noiseRelease = false;
     if (!keepListening)
     {
         if (noiseHigh)
@@ -3040,10 +3127,11 @@ static void UpdateListening()
             noiseHighCount++;
             if (noiseHighCount < NOISE_RELEASE_TICKS)
             {
-                listenT = 320;
-                return;             // parked on static: wait one more tick
+                listenT = NOISE_RECHECK_MS;
+                return;             // parked on static: re-check soon
             }
             noiseHighCount = 0;     // sustained static: release below
+            noiseRelease = true;
         }
         else if (abruptDrop)
         {
@@ -3071,6 +3159,25 @@ static void UpdateListening()
         listenT = 320;
         return;
     }
+
+    // Skip only on the SECOND static release of the same carrier in a row:
+    // one noisy second (weak but readable voice) must not cost 30 s.
+    if (noiseRelease && peak.f)
+    {
+        const uint32_t d = (peak.f > lastNoiseRelF) ? peak.f - lastNoiseRelF
+                                                    : lastNoiseRelF - peak.f;
+        if (lastNoiseRelF && d <= 1249u)
+        {
+            noiseSkipF[noiseSkipNext]     = peak.f;
+            noiseSkipUntil[noiseSkipNext] = gGlobalSysTickCounter + NOISE_SKIP_TICKS;
+            noiseSkipNext = (uint8_t)((noiseSkipNext + 1) % ARRAY_SIZE(noiseSkipF));
+            lastNoiseRelF = 0;
+        }
+        else
+            lastNoiseRelF = peak.f;
+    }
+    else if (!noiseRelease)
+        lastNoiseRelF = 0;                   // a real (non-static) lock in between
 
     ToggleRX(false);
     ResetScanStats();
@@ -3190,6 +3297,8 @@ void APP_RunSpectrum()
     scanFloor = 0;
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
     blacklistFreqsCount = 0;
+    memset(noiseSkipF, 0, sizeof(noiseSkipF));
+    lastNoiseRelF = 0;
     bandMenuOpen = false;
     lastSweepMs = 0;
     SPECTRUM_LoadUserBlocks();
@@ -3218,6 +3327,16 @@ void APP_RunSpectrum()
         scanBandIndex = 0;
         settings.scanStepIndex = activePreset->stepIdx;
         settings.listenBw      = activePreset->listenBw;
+        if (activePreset == &presetSatcom)
+        {
+            for (uint8_t k = 0; k < ARRAY_SIZE(satcomBands); k++)
+            {
+                scanBands[k].start = satcomBands[k].start;
+                scanBands[k].stop  = satcomBands[k].stop;
+                memcpy(scanBands[k].name, satcomBands[k].name, sizeof(scanBands[k].name));
+            }
+            scanBandCount = ARRAY_SIZE(satcomBands);
+        }
         if (activePreset == &presetAirband)
         {
             for (uint8_t k = 0; k < ARRAY_SIZE(airbandDataFreqs); k++)
@@ -3246,8 +3365,7 @@ void APP_RunSpectrum()
     }
     else {
 #endif
-        currentFreq = initialFreq = (satcomCenter ? satcomCenter
-                                                  : gTxVfo->pRX->Frequency) -
+        currentFreq = initialFreq = gTxVfo->pRX->Frequency -
                                     ((GetStepsCount() / 2) * GetScanStep());
         #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
             gEeprom.CURRENT_STATE = 4;
@@ -3337,8 +3455,8 @@ void APP_RunSatcomSpectrum(void)
     // gSetting_satcom_afc (consumed by RADIO_SetModulation in radio.c); the
     // engine's own persisted step/bandwidth settings are left untouched.
     gSetting_satcom_afc = 1;
-    satcomCenter = 25500000u; // 255.0 MHz (10 Hz units)
+    requestedPreset = &presetSatcom;
     APP_RunSpectrum();
-    satcomCenter = 0;
+    activePreset = 0;
     gSetting_satcom_afc = 0;
 }

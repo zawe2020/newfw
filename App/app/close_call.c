@@ -307,6 +307,7 @@ static uint16_t ccPeakRssi     = 0;     // level of the better channel FIND PEAK
 static uint32_t ccPeakProbeF   = 0;     // channel being measured right now
 static char     ccPeakHint[16];         // "PEAK +40.0k" after a move
 static bool     ccFmQuiet      = false; // FM noise meter says "carrier"
+static uint8_t  ccFmNoise      = 0;     // last REG_65 ex-noise read (shown as N..)
 static bool     ccAudioOn      = false; // soft-squelch speaker state
 // Steady-carrier detector while holding: a voice carrier's level moves with
 // the modulation every few ms; a birdie / data / interference carrier
@@ -1150,7 +1151,10 @@ static void CC_LockOn(uint32_t freq)
     ccSteadyMax = 0;
     ccSteadyMs  = 0;
     ccRssiAvg   = 0;
-    ccFmQuiet   = true;      // just verified: start open
+    ccFmQuiet   = false;     // opens on the first clean noise read (< 52):
+                             // starting "quiet" let static at 52..60 play
+                             // until the 120 s cap (hysteresis never left)
+    ccFmNoise   = 0;
     ccAudioOn   = true;      // CC_OpenAudio below enables the path
     // A captured signal is an event: wake the screen to full and restart the
     // idle timer, exactly like a key press. After it ends the 30 s auto-dim runs.
@@ -1862,10 +1866,16 @@ static void CC_Render(void)
             snprintf(id + strlen(id), sizeof(id) - strlen(id), " D%03o",
                      (unsigned)DCS_Options[ccToneCode]);
         }
-        UI_PrintStringSmallNormal(id, 0, 0, 5);
-        // hold time, right aligned
-        snprintf(line, sizeof(line), "%lus", (unsigned long)(ccLockMs / 1000u));
+        // hold time, right aligned; FM also shows the chip noise meter
+        // (N.. = REG_65: low = clean carrier, > 60 = static/digital)
+        if (!CC_IsAirbandForFreq(f) && ccFmNoise)
+            snprintf(line, sizeof(line), "N%u %lus", (unsigned)ccFmNoise,
+                     (unsigned long)(ccLockMs / 1000u));
+        else
+            snprintf(line, sizeof(line), "%lus", (unsigned long)(ccLockMs / 1000u));
         const uint8_t w = (uint8_t)(strlen(line) * 7);
+        if ((uint16_t)strlen(id) * 7u + w < 128u)
+            UI_PrintStringSmallNormal(id, 0, 0, 5);
         UI_PrintStringSmallNormal(line, (uint8_t)(128 - w), 0, 5);
     }
 
@@ -2202,6 +2212,14 @@ void APP_RunCloseCall(void)
     // Preserve whatever the main app was doing.
     GUI_DisplayType_t previousScreen = gScreenToDisplay;
 
+    // Snapshot the user's VFO: a lock reprograms it in RAM for the CC audio
+    // path; on exit the main screen must return to the user's own frequency.
+    const uint8_t  savedVfoIdx    = gEeprom.TX_VFO;
+    const VFO_Info_t savedVfo     = gEeprom.VfoInfo[savedVfoIdx];
+    const uint16_t savedScreenCh  = gEeprom.ScreenChannel;
+    const uint16_t savedMrCh      = gEeprom.MrChannel;
+    const uint16_t savedFreqCh    = gEeprom.FreqChannel;
+
     // Restore the persisted band preset and threshold.
     CC_LoadPersisted();
 
@@ -2491,14 +2509,19 @@ void APP_RunCloseCall(void)
                 // open below 52, close above 60 (a little more permissive
                 // than the chip default, for weak but readable stations).
                 const uint8_t noise = (uint8_t)(BK4819_ReadRegister(BK4819_REG_65) & 0x7F);
+                ccFmNoise = noise;
                 if (noise < 52)       ccFmQuiet = true;
                 else if (noise > 60)  ccFmQuiet = false;
                 present = ccFmQuiet || (CC_GateRssi(false) && ccRssiAvg >= CC_GateRssi(false));
             }
             const bool gone = !present;
 
-            // Audible = carrier present AND (airband) the AM noise gate open.
-            bool audible = present;
+            // Audible = carrier present AND (airband) the AM noise gate open,
+            // (FM) the chip noise meter says "clean carrier". A strong but
+            // noisy carrier (DMR/TETRA/encrypted data, dead carrier) passes
+            // the RSSI gate yet is only hiss/buzz: keep it muted; the silent
+            // release below then moves on after CC_SILENT_RELEASE_MS.
+            bool audible = present && (air || ccFmQuiet);
 #ifdef ENABLE_AM_FIX
             if (audible && air && !AM_fix_GateIsOpen())
                 audible = false;
@@ -2662,21 +2685,16 @@ void APP_RunCloseCall(void)
         CC_SaveConfig();
     }
 
-    if (ccTuned) {
-        // Leaving with a verified tune in the VFO: persist it like a manual
-        // tune (this is the ONLY flash write of the session, so frequent
-        // locks/re-locks cannot wear the flash), then let the normal app
-        // reconfigure the receiver onto it. The user exits to the main screen
-        // listening to the last found frequency.
-        VFO_Info_t *vfo = &gEeprom.VfoInfo[gEeprom.TX_VFO];
-        const bool air = CC_IsAirbandForFreq(ccFoundFreq);
-        vfo->freq_config_RX.Frequency = ccFoundFreq;
-        vfo->Modulation               = air ? MODULATION_AM : MODULATION_FM;
-        vfo->CHANNEL_BANDWIDTH        = air ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_NARROW;
-        SETTINGS_SaveChannel(FREQ_CHANNEL, gEeprom.TX_VFO, vfo, 2);
-        SETTINGS_SaveVfoIndices();
+    // Hits are NOT carried to the main screen (user request): put the user's
+    // own VFO back exactly as it was (nothing of CC was written to flash), and
+    // reload it so the receiver is rebuilt on the user's frequency.
+    gEeprom.TX_VFO                 = savedVfoIdx;
+    gEeprom.VfoInfo[savedVfoIdx]   = savedVfo;
+    gEeprom.ScreenChannel          = savedScreenCh;
+    gEeprom.MrChannel              = savedMrCh;
+    gEeprom.FreqChannel            = savedFreqCh;
+    if (ccTuned)
         gVfoConfigureMode = VFO_CONFIGURE_RELOAD;
-    }
 
     // Mute and restore whatever screen the caller had. When a lock was active
     // the app's reconfigure pass (above) rebuilds the full normal RX path on
