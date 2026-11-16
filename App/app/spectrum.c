@@ -899,19 +899,6 @@ uint16_t GetRssi()
     return rssi;
 }
 
-// Sweep measurement, egzumer method (proven on BK4819/UV-K5): after a retune
-// the glitch counter (REG_63) reads saturated (255) until the receive chain
-// has settled - wait only for THAT, then read once. GetRssi() above waits for
-// glitch < 200, which plain noise rarely reaches, so every noise-only step ran
-// its full 50-read guard (most of the sweep time). V0.0.42 dropped the wait
-// altogether and read before the chain had settled (empty spectrum).
-static uint16_t GetRssiSweep(void)
-{
-    uint8_t guard = 40;                       // <= ~4 ms, never hang
-    while (guard-- && (BK4819_ReadRegister(0x63) & 0xFF) >= 255)
-        SYSTICK_DelayUs(100);
-    return BK4819_GetRSSI();
-}
 
 // KA52M-style open confirmation: before the squelch opens, re-read the exact
 // peak frequency and require the signal to still be there (stability window
@@ -1356,9 +1343,9 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 static void Measure()
 {
     uint16_t rssi = scanInfo.rssi =
-        (activePreset == &presetUhf && !isListening && currentState == SPECTRUM)
-            ? GetRssiSweep()   // new UHF survey only (unproven on BK4829)
-            : GetRssi();       // proven path for airband/PMR/band/range
+        GetRssi();   // proven path. The egzumer glitch==255 shortcut was
+                     // tried in V0.0.53/54 (UHF): on the BK4829 it reads
+                     // before the chain settles -> empty spectrum + false locks
     SetRssiHistory(scanInfo.i, rssi);
 
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
