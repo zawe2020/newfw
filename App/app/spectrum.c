@@ -397,6 +397,7 @@ static bool IsSurveyPreset(void)
 // read before it settles (empty spectrum, false locks). Kept until power off.
 static const uint8_t uhfGuard[] = {50, 35, 25, 18, 12};
 static uint8_t uhfSpeed = 0;
+static bool    zoomActive = false;   // survey zoom running: full proven wait
 
 // ACARS data channels inside the voice part of the airband (Europe/global):
 // pre-blocked in the AIRBAND preset so the scan never stops on data bursts.
@@ -951,7 +952,7 @@ uint16_t GetBWRegValueForScan()
 uint16_t GetRssi()
 {
     // Wait for glitch to settle below threshold (not just < 255)
-    uint8_t guard = (IsSurveyPreset() && !isListening && currentState == SPECTRUM)
+    uint8_t guard = (IsSurveyPreset() && !zoomActive && !isListening && currentState == SPECTRUM)
                         ? uhfGuard[uhfSpeed] : 50;
     while (guard-- && (BK4819_ReadRegister(0x63) & 0xFF) >= 200)
     {
@@ -2201,7 +2202,8 @@ static void ShowChannelName(uint32_t f)
     if (IsSurveyPreset() && nameEnd <= 80)
     {
         char sp[4];
-        sprintf(sp, "S%u", (unsigned)(uhfSpeed + 1));
+        if (zoomActive) sprintf(sp, "ZM");
+        else            sprintf(sp, "S%u", (unsigned)(uhfSpeed + 1));
         GUI_DisplaySmallest(sp, 82, 1, true, true);
     }
 
@@ -2977,6 +2979,51 @@ static void FinalizeCompletedSweep()
     graphWarmup = false;
 }
 
+// UHF/SATCOM survey zoom: a coarse hit gets a slow, reliable look at
+// +-1 MHz around it (12.5 kHz steps, full settle wait, ~0.8 s) before
+// anything opens. Finds the real/strongest carrier near the hit (also when
+// the fast coarse sweep read it off or too weak) and filters out false
+// coarse readings: nothing above the gate in the zoom = no lock.
+#define ZOOM_HALF_SPAN 100000u   // 1 MHz (10 Hz units)
+#define ZOOM_STEP        1250u   // 12.5 kHz (lock is fine-tuned +-6.25 after)
+static void ZoomAroundPeak(void)
+{
+    const uint32_t fs = GetFStart(), fe = GetFEnd();
+    const uint32_t c  = peak.f;
+    uint32_t lo = (c > fs + ZOOM_HALF_SPAN) ? c - ZOOM_HALF_SPAN : fs;
+    uint32_t hi = (c + ZOOM_HALF_SPAN < fe) ? c + ZOOM_HALF_SPAN : fe;
+
+    zoomActive = true;
+    RenderStatus();
+
+    uint32_t best = c;
+    uint16_t bestR = 0;
+    for (uint32_t f = lo; f <= hi; f += ZOOM_STEP)
+    {
+        if (IsBlacklistedFreq(f))
+            continue;
+        SetFScan(f);
+        const uint16_t r = GetRssi();
+        if (r > bestR) { bestR = r; best = f; }
+        // feed the display column of this frequency
+        const uint32_t idx = (f - fs) / scanInfo.scanStep;
+        if (idx < scanInfo.measurementsCount)
+            SetRssiHistory((uint16_t)idx, r);
+    }
+
+    zoomActive = false;
+    redrawStatus = true;
+    redrawScreen = true;
+
+    peak.f    = best;
+    peak.rssi = bestR;
+    {
+        uint32_t idx = (best - fs + scanInfo.scanStep / 2) / scanInfo.scanStep;
+        if (idx >= scanInfo.measurementsCount) idx = scanInfo.measurementsCount - 1;
+        peak.i = (uint16_t)idx;
+    }
+}
+
 static void UpdateScan()
 {
     Scan();
@@ -3000,6 +3047,12 @@ static void UpdateScan()
             graphWarmup = false;
 
         UpdatePeakInfo();
+        bool zoomed = false;
+        if (IsSurveyPreset() && IsPeakOverOpenLevel())
+        {
+            ZoomAroundPeak();
+            zoomed = true;
+        }
         if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
         {
             resumeValid   = true;
@@ -3009,6 +3062,15 @@ static void UpdateScan()
             ToggleRX(true);
             TuneToPeak();
             return;
+        }
+        if (zoomed)
+        {
+            // nothing real there: forget this hit, or every later phase end
+            // would zoom on the same sweep maximum again
+            ResetPeak();
+            scanInfo.rssiMax = 0;
+            scanInfo.fPeak   = 0;
+            scanInfo.iPeak   = 0;
         }
 
         ++peak.t;
