@@ -321,13 +321,7 @@ static uint16_t ccTailMs  = 0;
 // the other's timer, so neither release ever completed (10-15 s holds).
 #define CC_MUTE_RELEASE_MS 3000u
 static uint16_t ccMuteMs  = 0;
-// Audio diagnostics (to build a continuous-digital detector): REG_6F = AF
-// amplitude (dB), REG_6E = dominant AF frequency. Per 1 s window: amplitude
-// min..max (voice has pauses -> wide; digital "zzzz" -> narrow) and the AF
-// frequency at the end of the window. Shown on the lock's spectrum view.
-static uint8_t  ccAmpMin = 0xFF, ccAmpMax = 0, ccAmpN = 0;
-static uint8_t  ccAmpLo = 0, ccAmpHi = 0;       // last full window
-static uint16_t ccAfHz = 0;
+
 // DMR / TDMA digital detector: a TDMA transmitter keys its carrier in 30 ms
 // bursts (60 ms frame), so the level read every 20 ms jumps up and down
 // ~2 of every 3 samples; analog voice FM has a steady level. Counted over
@@ -1234,8 +1228,6 @@ static void CC_LockOn(uint32_t freq)
     ccTailMax   = 0;
     ccTailMs    = 0;
     ccMuteMs    = 0;
-    ccAmpMin = 0xFF; ccAmpMax = 0; ccAmpN = 0;
-    ccAmpLo = ccAmpHi = 0; ccAfHz = 0;
     ccDigPrev   = 0;
     ccDigN      = 0;
     ccDigSwing  = 0;
@@ -1497,7 +1489,9 @@ static void CC_RenderSpectrum(void)
     }
     UI_PrintStringSmallNormal(line, 0, 0, 1);
 
-    // Graph y 17..47, auto-scaled on the measured points (min 10 dB range)
+    // ---- Graph (y 17..46): one solid bar per channel ----------------------
+    const bool air = CC_IsAirbandForFreq(ccLocked ? ccFoundFreq : ccSpecMarkF);
+    const uint16_t gate = CC_GateRssi(air);
     uint16_t lo = 0xFFFF, hi = 0;
     for (uint8_t k = 0; k < ccSpecN; k++) {
         const uint16_t v = ccSpec[k];
@@ -1505,48 +1499,77 @@ static void CC_RenderSpectrum(void)
         if (v < lo) lo = v;
         if (v > hi) hi = v;
     }
-    if (hi != 0 && ccSpecTotal > 0) {
+    const uint8_t yTop = 17, yBot = 46;
+    if (hi != 0 && ccSpecTotal > 1) {
+        // scale: from just under the quietest channel, at least 20 dB tall,
+        // and the gate always inside the picture
         lo = (lo > 4u) ? (uint16_t)(lo - 4u) : 0u;
-        if (hi < (uint16_t)(lo + 20u)) hi = (uint16_t)(lo + 20u);
-        const uint8_t yTop = 17, yBot = 47;
-        for (uint8_t x = 0; x < 128; x++) {
-            const uint16_t a = (uint16_t)((uint32_t)x * ccSpecTotal / 128u);
-            uint16_t b = (uint16_t)((uint32_t)(x + 1) * ccSpecTotal / 128u);
-            if (b <= a) b = (uint16_t)(a + 1);
-            uint16_t r = 0;
-            for (uint16_t k = a; k < b && k < ccSpecN; k++)
-                if (ccSpec[k] > r) r = ccSpec[k];
-            if (r == 0) continue;
-            if (r < lo) r = lo;
-            const uint8_t y0 = (uint8_t)(yBot - (uint32_t)(r - lo) * (yBot - yTop) / (hi - lo));
-            for (uint8_t y = y0; y <= yBot; y++)
-                if (y == y0 || ((x + y) & 1) == 0)
+        if (gate && gate < 0xFFF0u && gate + 4u > hi) hi = (uint16_t)(gate + 4u);
+        if (hi < (uint16_t)(lo + 40u)) hi = (uint16_t)(lo + 40u);
+        #define CC_Y(v) ((uint8_t)(yBot - (uint32_t)((v) < lo ? 0 : ((v) > hi ? hi - lo : (v) - lo)) * (yBot - yTop) / (hi - lo)))
+
+        const uint32_t span = ccSpecStep * (uint32_t)(ccSpecTotal - 1);
+        const uint32_t mf   = ccLocked ? ccFoundFreq : ccSpecMarkF;
+        const int16_t  mk   = (span && mf >= ccSpecLo && mf <= ccSpecLo + span)
+                                  ? (int16_t)((mf - ccSpecLo + ccSpecStep / 2) / ccSpecStep) : -1;
+
+        for (uint8_t k = 0; k < ccSpecN && k < ccSpecTotal; k++) {
+            uint16_t v = ccSpec[k];
+            if (k == mk && ccLocked) v = ccRssiAvg ? ccRssiAvg : ccRssi;   // live
+            if (v == 0) continue;
+            // bar k covers x0..x1 (1 px gap when there is room)
+            const uint8_t x0 = (uint8_t)((uint32_t)k * 128u / ccSpecTotal);
+            uint8_t x1 = (uint8_t)((uint32_t)(k + 1) * 128u / ccSpecTotal);
+            if (x1 > x0 + 1) x1--;
+            if (x1 > 127) x1 = 127;
+            const uint8_t y0 = CC_Y(v);
+            for (uint8_t x = x0; x < x1 || x == x0; x++)
+                for (uint8_t y = y0; y <= yBot; y++)
                     gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
         }
-        // marker on the strongest / locked channel
-        const uint32_t mf = ccLocked ? ccFoundFreq : ccSpecMarkF;
-        const uint32_t span = ccSpecStep * (uint32_t)(ccSpecTotal - 1);
-        if (span && mf >= ccSpecLo && mf <= ccSpecLo + span) {
-            const uint8_t mx = (uint8_t)((mf - ccSpecLo) * 127u / span);
-            for (uint8_t y = yTop - 1; y <= yBot; y += 3)
-                gFrameBuffer[y >> 3][mx] |= (uint8_t)(1u << (y & 7));
+
+        // gate line (dotted): what stands above it is a capture
+        if (gate && gate < hi) {
+            const uint8_t gy = CC_Y(gate);
+            for (uint8_t x = 0; x < 128; x += 3)
+                gFrameBuffer[gy >> 3][x] ^= (uint8_t)(1u << (gy & 7));
         }
+
+        // marker: small arrow above the found / locked channel
+        if (mk >= 0) {
+            const uint8_t mx = (uint8_t)(((uint32_t)mk * 128u + 64u) / ccSpecTotal);
+            uint16_t v = ccSpec[mk];
+            if (ccLocked) v = ccRssiAvg ? ccRssiAvg : ccRssi;
+            uint8_t ty = (uint8_t)(CC_Y(v) > yTop + 3 ? CC_Y(v) - 4 : yTop);
+            for (int8_t d = -2; d <= 2; d++) {
+                const int16_t x = (int16_t)mx + d;
+                if (x < 0 || x > 127) continue;
+                const uint8_t h = (uint8_t)(3 - (d < 0 ? -d : d));   // 3,2,1
+                for (uint8_t y = ty; y < ty + h; y++)
+                    gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
+            }
+        }
+
+        // dBm scale (top-right / bottom-right)
+        snprintf(line, sizeof(line), "%d", (int)(hi >> 1) - 160);
+        GUI_DisplaySmallest(line, 128, yTop, false, true);
+        snprintf(line, sizeof(line), "%d", (int)(lo >> 1) - 160);
+        GUI_DisplaySmallest(line, 128, yBot - 5, false, true);
+        #undef CC_Y
     }
 
-    // audio diagnostics while locked: amplitude range (1 s) + AF frequency
-    if (ccLocked && ccAmpHi) {
-        snprintf(line, sizeof(line), "A%u-%u F%u", (unsigned)ccAmpLo, (unsigned)ccAmpHi,
-                 (unsigned)ccAfHz);
-        GUI_DisplaySmallest(line, 0, 18, false, true);
+    // ---- Axis: ticks at -500k / -250k / centre / +250k / +500k ------------
+    for (uint8_t t = 0; t <= 4; t++) {
+        const uint8_t x = (uint8_t)(t == 4 ? 127 : t * 32u);
+        for (uint8_t y = yBot + 1; y <= yBot + 2 + (t == 2 ? 1 : 0); y++)
+            gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
     }
-
-    // Row 6 (bottom): the span
     {
-        const uint32_t hiF = ccSpecLo + ccSpecStep * (uint32_t)(ccSpecTotal ? ccSpecTotal - 1 : 0);
-        CC_FormatFreq(line, sizeof(line), ccSpecLo);
-        GUI_DisplaySmallest(line, 0, 50, false, true);
-        CC_FormatFreq(line, sizeof(line), hiF);
-        GUI_DisplaySmallest(line, 128, 50, false, true);
+        const uint32_t cF = ccSpecLo + ccSpecStep * (uint32_t)(ccSpecTotal / 2u);
+        GUI_DisplaySmallest("-500k", 0, 50, false, true);
+        GUI_DisplaySmallest("+500k", 128, 50, false, true);
+        CC_FormatFreq(line, sizeof(line), cF);
+        GUI_DisplaySmallest(line, (uint8_t)(64 - strlen(line) * 2), 50, false, true);
     }
 
     ST7565_BlitFullScreen();
@@ -2670,20 +2693,6 @@ void APP_RunCloseCall(void)
             ccRssi = rssi;
             ccLockMs += 20;
 
-            // audio diagnostics (see ccAmp*)
-            {
-                const uint8_t amp = (uint8_t)(BK4819_ReadRegister(0x6F) & 0xFF);
-                if (amp < ccAmpMin) ccAmpMin = amp;
-                if (amp > ccAmpMax) ccAmpMax = amp;
-                if (++ccAmpN >= 50) {
-                    ccAmpLo = ccAmpMin; ccAmpHi = ccAmpMax;
-                    ccAmpMin = 0xFF; ccAmpMax = 0; ccAmpN = 0;
-                    const uint16_t r6e  = BK4819_ReadRegister(0x6E);
-                    const uint16_t nout = (uint16_t)(r6e >> 9);
-                    const uint16_t rout = (uint16_t)(r6e & 0x1FF);
-                    ccAfHz = rout ? (uint16_t)(((uint32_t)nout * 25391u) / rout) : 0;
-                }
-            }
 
             // DMR/TDMA digital: mute, skip and (3rd time) block it.
             if (!CC_IsAirbandForFreq(ccFoundFreq) && ccDigN < CC_DIG_WINDOW) {
