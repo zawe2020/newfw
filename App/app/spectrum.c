@@ -89,12 +89,27 @@ static uint32_t userBlocks[USER_BLOCK_MAX];
 static uint8_t  userBlockCount = 0;
 static bool     userBlocksLoaded = false;
 
-// Receiver-internal spurs ("birdies") that land on airband voice channels:
-// heard as a steady tone (clock harmonics), confirmed by the user on air.
-static const uint32_t knownSpurs[] = {
-    12000000u,  // 120.000 MHz  (24 MHz MCU clock x 5)
-    13000000u,  // 130.000 MHz  (26 MHz BK4829 crystal x 5) - confirmed on air
-};
+// Receiver-internal spurs ("birdies"): harmonics of the radio's own clocks,
+// heard as a steady tone/carrier. 120.000 (24 MHz x 5) and 130.000 (26 MHz
+// BK4829 crystal x 5) were confirmed on air; every other harmonic of the
+// same two clocks is blocked too (48, 52, 72, 78 ... 144, 156 ... 432, 442,
+// 456, 468 MHz ...). The window grows with the harmonic (crystal tolerance
+// x n): +-2 kHz + 10 ppm, i.e. +-3.2 kHz at 120 MHz, +-6.3 kHz at 432 MHz -
+// always well inside one 12.5 kHz channel.
+static bool IsChipSpur(uint32_t f)
+{
+    static const uint32_t clk[] = {2400000u, 2600000u};   // 24 / 26 MHz
+    const uint32_t tol = 200u + f / 100000u;
+    for (uint8_t k = 0; k < ARRAY_SIZE(clk); k++)
+    {
+        const uint32_t n = (f + clk[k] / 2) / clk[k];       // nearest harmonic
+        if (n < 2) continue;
+        const uint32_t h = n * clk[k];
+        const uint32_t d = (f > h) ? f - h : h - f;
+        if (d <= tol) return true;
+    }
+    return false;
+}
 
 // Whole frequency ranges that never carry listenable voice here (10 Hz units).
 static const struct { uint32_t lo, hi; } blockedRanges[] = {
@@ -155,7 +170,7 @@ bool SPECTRUM_IsPermanentlyBlocked(uint32_t f)
     if (!userBlocksLoaded) SPECTRUM_LoadUserBlocks();
     return InBlockedRange(f) ||
            NearAny(f, userBlocks, userBlockCount) ||
-           NearAny(f, knownSpurs, (uint8_t)ARRAY_SIZE(knownSpurs));
+           IsChipSpur(f);
 }
 
 static void AddUserBlock(uint32_t f)
@@ -222,6 +237,14 @@ static bool scanReturnPending = true;
 #if SPECTRUM_INTERLACE_LARGE_SWEEPS
 static uint16_t interlaceStride = 1;
 static uint16_t interlacePhase = 0;
+// Interlaced sweep resume: a lock at a phase end used to restart the whole
+// sweep from phase 0 afterwards. On long sweeps (UHF/SATCOM, 2800 steps)
+// any lock within the sweep meant the later phases were never scanned and
+// the sweep never completed (graph stayed hidden). Now it continues.
+static bool     resumeValid = false;
+static uint16_t resumeI     = 0;
+static uint32_t resumeF     = 0;
+static uint32_t lockStartTick = 0;
 #endif
 
 // Incremental display: one framebuffer page sent per tick instead of a full
@@ -277,6 +300,7 @@ static uint8_t noiseHighCount = 0;
 // pass ("ttgg ttgg"). Time-limited, so a later voice call there is heard.
 static uint32_t noiseSkipF[4];
 static uint32_t noiseSkipUntil[4];
+static uint8_t  noiseSkipLevel[4];   // escalation: 30 s, 1, 2, 4 min
 static uint8_t  noiseSkipNext = 0;
 static uint32_t lastNoiseRelF = 0;   // 1st static release only remembers it
 static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
@@ -1002,7 +1026,9 @@ static void ToggleRX(bool on)
     //RADIO_SetupAGC(settings.modulationType == MODULATION_AM, lockAGC);
     RADIO_SetupAGC(false, lockAGC);
 
-    BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, on);
+    // green LED = actually hearing something (set with the speaker in
+    // UpdateListening); a muted lock on static no longer flashes it
+    BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, on && monitorMode);
 
     // The speaker opens on the first listen tick (~25 ms), once the noise
     // check there has seen the carrier: no burst of FM hiss on every lock.
@@ -1148,6 +1174,7 @@ static void InitScanPosition()
     memset(slotTouched, 0, sizeof(slotTouched));
     ResetScanStats();
     sweepStartTick = gGlobalSysTickCounter;
+    resumeValid = false;
 
     // Every sweep (including the one after a release) runs in the modulation
     // the scan was started with; TuneToPeak() switches to the locked
@@ -2968,9 +2995,17 @@ static void UpdateScan()
 
         preventKeypress = false;
 
+        // every column has a sample after the first phase: show the graph
+        if (graphWarmup && interlacePhase == 0)
+            graphWarmup = false;
+
         UpdatePeakInfo();
         if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
         {
+            resumeValid   = true;
+            resumeI       = scanInfo.i;
+            resumeF       = scanInfo.f;
+            lockStartTick = gGlobalSysTickCounter;
             ToggleRX(true);
             TuneToPeak();
             return;
@@ -3035,6 +3070,36 @@ static void UpdateStill()
     }
 }
 
+// End a listen: back to sweeping (resumes an interrupted interlaced sweep).
+static void ReleaseListen(void)
+{
+    ToggleRX(false);
+    ResetScanStats();
+    ResetPeak();
+    RequestAutoTriggerRecalibration();
+    redrawStatus = true;
+
+#if SPECTRUM_INTERLACE_LARGE_SWEEPS
+    if (resumeValid && currentState == SPECTRUM && UseInterlacedSweep())
+    {
+        // continue the interrupted sweep at the next phase
+        resumeValid = false;
+        sweepStartTick += gGlobalSysTickCounter - lockStartTick; // pure sweep time
+        if (settings.modulationType != scanBaseModulation)
+        {
+            settings.modulationType = scanBaseModulation;
+            RADIO_SetModulation(scanBaseModulation);
+        }
+        scanInfo.i = resumeI;
+        scanInfo.f = resumeF;
+        if (NextScanStepInterlaced())
+            FinalizeCompletedSweep();      // that was the last phase
+        return;
+    }
+#endif
+    newScanStart = true;
+}
+
 static void UpdateListening()
 {
     preventKeypress = false;
@@ -3055,12 +3120,7 @@ static void UpdateListening()
     bool tailFound = checkIfTailFound();
     if (tailFound)
     {
-        ToggleRX(false);
-        ResetScanStats();
-        ResetPeak();
-        RequestAutoTriggerRecalibration();
-        newScanStart = true;
-        redrawStatus = true;
+        ReleaseListen();
         return;
     }
 #endif
@@ -3123,6 +3183,7 @@ static void UpdateListening()
     // static, instead of playing ~1 s of hiss before the release below.
     // Monitor mode keeps the audio open on purpose.
     ToggleAudio(monitorMode || !noiseHigh);   // noiseHigh is never set for AM
+    BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, monitorMode || !noiseHigh);
 
     bool keepListening = monitorMode;
     bool noiseRelease = false;
@@ -3174,9 +3235,26 @@ static void UpdateListening()
                                                     : lastNoiseRelF - peak.f;
         if (lastNoiseRelF && d <= 1249u)
         {
-            noiseSkipF[noiseSkipNext]     = peak.f;
-            noiseSkipUntil[noiseSkipNext] = gGlobalSysTickCounter + NOISE_SKIP_TICKS;
-            noiseSkipNext = (uint8_t)((noiseSkipNext + 1) % ARRAY_SIZE(noiseSkipF));
+            // same carrier skipped before (entry still in the table, also
+            // when expired): reuse it and double the skip, up to 4 minutes
+            uint8_t slot = noiseSkipNext;
+            uint8_t lvl  = 0;
+            for (uint8_t k = 0; k < ARRAY_SIZE(noiseSkipF); k++)
+            {
+                const uint32_t dk = (peak.f > noiseSkipF[k]) ? peak.f - noiseSkipF[k]
+                                                             : noiseSkipF[k] - peak.f;
+                if (noiseSkipF[k] && dk <= 1249u)
+                {
+                    slot = k;
+                    lvl  = (uint8_t)(noiseSkipLevel[k] < 3 ? noiseSkipLevel[k] + 1 : 3);
+                    break;
+                }
+            }
+            if (slot == noiseSkipNext)
+                noiseSkipNext = (uint8_t)((noiseSkipNext + 1) % ARRAY_SIZE(noiseSkipF));
+            noiseSkipF[slot]     = peak.f;
+            noiseSkipLevel[slot] = lvl;
+            noiseSkipUntil[slot] = gGlobalSysTickCounter + ((uint32_t)NOISE_SKIP_TICKS << lvl);
             lastNoiseRelF = 0;
         }
         else
@@ -3185,12 +3263,7 @@ static void UpdateListening()
     else if (!noiseRelease)
         lastNoiseRelF = 0;                   // a real (non-static) lock in between
 
-    ToggleRX(false);
-    ResetScanStats();
-    ResetPeak();
-    RequestAutoTriggerRecalibration();
-    newScanStart = true;
-    redrawStatus = true;
+    ReleaseListen();
 }
 
 static void Tick()
@@ -3304,6 +3377,7 @@ void APP_RunSpectrum()
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
     blacklistFreqsCount = 0;
     memset(noiseSkipF, 0, sizeof(noiseSkipF));
+    memset(noiseSkipLevel, 0, sizeof(noiseSkipLevel));
     lastNoiseRelF = 0;
     bandMenuOpen = false;
     lastSweepMs = 0;
