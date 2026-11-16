@@ -325,6 +325,13 @@ static const SpectrumPreset_t presetAirband = {
     11800000u, 13667500u, "AIRBAND", S_STEP_25_0kHz, MODULATION_AM, BK4819_FILTER_BW_WIDE};
 static const SpectrumPreset_t presetPmr = {
     44600625u, 44619375u, "PMR446", S_STEP_12_5kHz, MODULATION_FM, BK4819_FILTER_BW_NARROW};
+// Quick UHF survey 400-470 MHz: 25 kHz raster (2801 steps) measured with the
+// widest RF filter so channels on the 12.5 kHz in-between raster still show;
+// the lock is fine-tuned +-12.5 kHz in TuneToPeak.
+static const SpectrumPreset_t presetUhf = {
+    40000000u, 47000000u, "UHF", S_STEP_25_0kHz, MODULATION_FM, BK4819_FILTER_BW_NARROW};
+// REG_43 for the UHF survey sweep: RF filter 5.5 kHz (x2 in 25k mode = widest)
+#define UHF_SURVEY_REG43 0x7628u
 static const SpectrumPreset_t *activePreset = 0;
 
 // ACARS data channels inside the voice part of the airband (Europe/global):
@@ -806,6 +813,8 @@ static ModulationMode_t FetchChannelModulation(uint16_t channel)
     return (mod < MODULATION_UKNOWN) ? (ModulationMode_t)mod : MODULATION_FM;
 }
 
+uint16_t GetRssi();   // defined below
+
 static void TuneToPeak()
 {
     scanInfo.f = peak.f;
@@ -828,6 +837,25 @@ static void TuneToPeak()
         RADIO_SetModulation(wanted);
     }
 
+    // UHF survey sweeps a 25 kHz raster: the transmitter may sit on the
+    // 12.5 kHz in-between channel. Compare the neighbours and listen on the
+    // strongest (narrow listen filter: being 12.5 kHz off = no audio).
+    if (activePreset == &presetUhf)
+    {
+        uint32_t best = scanInfo.f;
+        uint16_t bestR = 0;
+        for (int8_t k = -1; k <= 1; k++)
+        {
+            const uint32_t fk = (uint32_t)((int32_t)scanInfo.f + k * 1250);
+            SetF(fk);
+            SYSTEM_DelayMs(5);
+            const uint16_t r = GetRssi();
+            if (r > bestR) { bestR = r; best = fk; }
+        }
+        scanInfo.f = best;
+        peak.f = best;
+    }
+
     SetF(scanInfo.f);
 }
 
@@ -841,8 +869,10 @@ static void DeInitSpectrum()
     isInitialized = false;
 }
 
-uint8_t GetBWRegValueForScan()
+uint16_t GetBWRegValueForScan()
 {
+    if (activePreset == &presetUhf)
+        return UHF_SURVEY_REG43;
     return scanStepBWRegValues[settings.scanStepIndex];
 }
 
@@ -858,6 +888,20 @@ uint16_t GetRssi()
     BK4819_GetRSSI();
     uint16_t rssi = BK4819_GetRSSI();
     return rssi;
+}
+
+// Sweep measurement, egzumer method (proven on BK4819/UV-K5): after a retune
+// the glitch counter (REG_63) reads saturated (255) until the receive chain
+// has settled - wait only for THAT, then read once. GetRssi() above waits for
+// glitch < 200, which plain noise rarely reaches, so every noise-only step ran
+// its full 50-read guard (most of the sweep time). V0.0.42 dropped the wait
+// altogether and read before the chain had settled (empty spectrum).
+static uint16_t GetRssiSweep(void)
+{
+    uint8_t guard = 40;                       // <= ~4 ms, never hang
+    while (guard-- && (BK4819_ReadRegister(0x63) & 0xFF) >= 255)
+        SYSTICK_DelayUs(100);
+    return BK4819_GetRSSI();
 }
 
 // KA52M-style open confirmation: before the squelch opens, re-read the exact
@@ -1096,9 +1140,12 @@ static void InitScanPosition()
         uint32_t span = scanBands[scanBandIndex].stop - scanBands[scanBandIndex].start;
         uint32_t step = GetScanStep();
         uint32_t count = span / step + 1;
-        if (count > 1024)
+        // user band entries: max 1024 points (keeps big spans quick); the
+        // built-in presets are sized on purpose (UHF survey = 2801 points)
+        const uint32_t maxCount = activePreset ? 3000u : 1024u;
+        if (count > maxCount)
         {
-            count = 1024;
+            count = maxCount;
             step = span / (count - 1);
             if (step == 0)
                 step = 1;
@@ -1294,7 +1341,7 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 static void Measure()
 {
     uint16_t rssi = scanInfo.rssi =
-        GetRssi();   // proven path (its glitch wait is also the settle time)
+        (isListening || currentState != SPECTRUM) ? GetRssi() : GetRssiSweep();
     SetRssiHistory(scanInfo.i, rssi);
 
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
@@ -3258,6 +3305,14 @@ void APP_RunSpectrum()
 void APP_RunAirbandSpectrum(void)
 {
     requestedPreset = &presetAirband;
+    APP_RunSpectrum();
+    activePreset = 0;
+}
+
+// Quick Menu: fast UHF survey 400-470 MHz.
+void APP_RunUhfSpectrum(void)
+{
+    requestedPreset = &presetUhf;
     APP_RunSpectrum();
     activePreset = 0;
 }

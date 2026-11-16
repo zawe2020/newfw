@@ -190,6 +190,7 @@ void APP_RunAirbandSpectrum(void);
 void SPECTRUM_LoadUserBlocks(void);
 bool SPECTRUM_IsPermanentlyBlocked(uint32_t f);
 void APP_RunPmrSpectrum(void);
+void APP_RunUhfSpectrum(void);
 void SPECTRUM_SetScanSource(uint8_t source);
 void ClearSettings(void);
 
