@@ -315,6 +315,12 @@ static uint16_t ccRssiAvg      = 0;     // smoothed level while holding
 #define CC_TAIL_MS     6000u
 static uint16_t ccTailMin = 0, ccTailMax = 0;
 static uint16_t ccTailMs  = 0;
+// No-audio timer: counts while the speaker is closed for ANY reason (signal
+// gone or present-but-inaudible) and resets only on audio. A level hovering
+// around the gate flipped between "gone" and "silent", each flip resetting
+// the other's timer, so neither release ever completed (10-15 s holds).
+#define CC_MUTE_RELEASE_MS 3000u
+static uint16_t ccMuteMs  = 0;
 // DMR / TDMA digital detector: a TDMA transmitter keys its carrier in 30 ms
 // bursts (60 ms frame), so the level read every 20 ms jumps up and down
 // ~2 of every 3 samples; analog voice FM has a steady level. Counted over
@@ -1220,6 +1226,7 @@ static void CC_LockOn(uint32_t freq)
     ccTailMin   = 0xFFFF;
     ccTailMax   = 0;
     ccTailMs    = 0;
+    ccMuteMs    = 0;
     ccDigPrev   = 0;
     ccDigN      = 0;
     ccDigSwing  = 0;
@@ -2776,6 +2783,22 @@ void APP_RunCloseCall(void)
                 ccSilentMs = 0;
             } else if (ccSilentMs < 0xFFFFu) {
                 ccSilentMs += 20;
+            }
+
+            // 3 s without audio, whatever the mix of gone/silent: force the
+            // matching release path below.
+            if (audible) {
+                ccMuteMs = 0;
+            } else if (ccMuteMs < 0xFFFFu - 20u) {
+                ccMuteMs += 20;
+            }
+            if (ccMuteMs >= CC_MUTE_RELEASE_MS && ccLockMs >= CC_MIN_LISTEN_MS) {
+                if (gone) {
+                    if (ccGoneMs < CC_RELEASE_DWELL_MS) ccGoneMs = CC_RELEASE_DWELL_MS;
+                    if (ccWeakSlices < CC_UNLOCK_FADE)  ccWeakSlices = CC_UNLOCK_FADE;
+                } else if (ccSilentMs < CC_SILENT_RELEASE_MS) {
+                    ccSilentMs = CC_SILENT_RELEASE_MS;
+                }
             }
 
             if (!gone) {
