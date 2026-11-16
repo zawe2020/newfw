@@ -2792,11 +2792,17 @@ static bool HandleUserInput()
         }
     }
 
-    if (kbd.counter == 3 || kbd.counter == 16)
+    // A key fires after N consecutive equal reads. This runs once per tick:
+    // while sweeping a tick is ~40-60 ms (8 steps), so 3 repeats needed a
+    // ~250 ms hold and short taps were lost ("press several times, hard").
+    // Sweeping: fire on the 2nd equal read (~50 ms, still debounced);
+    // listening/still ticks are short, keep the original 3.
+    const uint8_t firstFire = (currentState == SPECTRUM && !isListening) ? 1 : 3;
+    if (kbd.counter == firstFire || kbd.counter == 16)
     {
         if (currentState == SPECTRUM && kbd.current == KEY_MENU)
         {
-            if (kbd.counter == 3)
+            if (kbd.counter == firstFire)
             {
                 menuKeyPendingShort = true;
                 menuKeyLongHandled = false;
