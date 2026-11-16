@@ -421,6 +421,7 @@ static uint16_t ccTonePeekMs = 0;       // remaining settle before reading the t
 // noise and digital stay muted.
 #define CC_TONE_HOLD_MS 1000
 static uint32_t ccToneLastMs = 0;       // ccLockMs when the tone was last seen
+static bool     ccToneSql = false;      // key 0: tone squelch on/off (default off)
 
 // Deferred threshold persistence: the live threshold change is applied at once
 // (squelch + display), but the flash write is postponed until the user stops
@@ -748,7 +749,7 @@ static void CC_ToneTrack(void)
 // been measured within the last CC_TONE_HOLD_MS.
 static bool CC_ToneOk(void)
 {
-    if (ccToneType == CC_LOG_TONE_NONE) return true;
+    if (!ccToneSql || ccToneType == CC_LOG_TONE_NONE) return true;
     return (ccLockMs - ccToneLastMs) <= CC_TONE_HOLD_MS;
 }
 
@@ -1437,19 +1438,23 @@ static void CC_RenderSpectrum(void)
         CC_PrintSmallBoldRight(st, 128);
     }
 
-    // Row 1: live level while locked, best level while searching
-    if (ccLocked) {
+    // Row 1: hint (e.g. TONE SQL ON), live level while locked, progress while searching
+    if (ccHintMs > 0 && ccHintMsg) {
+        snprintf(line, sizeof(line), "%s", ccHintMsg);
+    } else if (ccLocked) {
         const uint16_t r = ccRssiAvg ? ccRssiAvg : ccRssi;
         snprintf(line, sizeof(line), "%ddBm %lus", (int)(r >> 1) - 160,
                  (unsigned long)(ccLockMs / 1000u));
         // tone found on this carrier (CTCSS Hz / DCS code), '*' = present now
         if (ccToneType == CC_LOG_TONE_CTCSS && ccToneCode < 50) {
             const uint16_t t = CTCSS_Options[ccToneCode];
-            snprintf(line + strlen(line), sizeof(line) - strlen(line), " %u.%u%s",
-                     (unsigned)(t / 10), (unsigned)(t % 10), CC_ToneOk() ? "*" : "");
+            snprintf(line + strlen(line), sizeof(line) - strlen(line), " %s%u.%u%s",
+                     ccToneSql ? "T" : "", (unsigned)(t / 10), (unsigned)(t % 10),
+                     (ccToneSql && CC_ToneOk()) ? "*" : "");
         } else if (ccToneType == CC_LOG_TONE_DCS && ccToneCode < 104) {
-            snprintf(line + strlen(line), sizeof(line) - strlen(line), " D%03o%s",
-                     (unsigned)DCS_Options[ccToneCode], CC_ToneOk() ? "*" : "");
+            snprintf(line + strlen(line), sizeof(line) - strlen(line), " %sD%03o%s",
+                     ccToneSql ? "T" : "", (unsigned)DCS_Options[ccToneCode],
+                     (ccToneSql && CC_ToneOk()) ? "*" : "");
         }
     } else {
         snprintf(line, sizeof(line), "+-500k  %u/%u", (unsigned)ccSpecN, (unsigned)ccSpecTotal);
@@ -2276,6 +2281,13 @@ static bool CC_HandleKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
 
         case KEY_2:
             CC_HandleDiscovery(+1);
+            break;
+
+        case KEY_0:
+            // Tone squelch: only play a lock while its CTCSS/DCS is present
+            ccToneSql = !ccToneSql;
+            ccHintMsg = ccToneSql ? "TONE SQL ON" : "TONE SQL OFF";
+            ccHintMs  = 1200;
             break;
 
         case KEY_8:
