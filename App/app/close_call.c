@@ -410,6 +410,7 @@ static bool     ccThrDirty   = false;   // an unpersisted threshold change is pe
 // ============================================================
 static bool CC_IsAirband(void);
 static void CC_Render(void);
+static void CC_FormatFreq(char *buf, size_t len, uint32_t f);
 static void CC_SquelchFromConfig(void);
 static void CC_ApplyDim(void);
 
@@ -1286,7 +1287,6 @@ static bool CC_AirSweepTick(void)
     return true;
 }
 
-#define CC_PEAK_SPAN_HZ10   5000u   // fine search +-50 kHz (10 Hz units)
 #define CC_PEAK_BETTER      6       // move only when >= 3 dB stronger
 #define CC_PEAK_SETTLE_US   5000
 // Very strong (nearby) carriers overload the front end and "leak" over
@@ -1294,59 +1294,64 @@ static bool CC_AirSweepTick(void)
 // (~0.5 MHz seen on air) and every leak looks like a signal. Above this
 // level a coarse +-600 kHz / 25 kHz pass runs first, then the fine pass
 // around its best point: the real transmitter is the top of the hump.
-#define CC_STRONG_RSSI      200u    // -60 dBm in REG_67 units
-#define CC_COARSE_SPAN_HZ10 60000u  // +-600 kHz
-#define CC_COARSE_STEP      2500u   // 25 kHz
 
-// One pass: measure centre +- span*step (skipping the centre itself) and
-// keep the strongest reading in *pBestF / *pBestR.
-static void CC_PeakPass(uint32_t centre, uint32_t step, int span, bool air,
-                        uint32_t *pBestF, uint16_t *pBestR)
-{
-    for (int k = -span; k <= span; k++) {
-        if (k == 0) continue;
-        const uint32_t fk = (uint32_t)((int32_t)centre + k * (int32_t)step);
-        // Blocked / skipped channels ARE measured: if one of them is the top
-        // of the hump, the capture is just its leakage (caller drops it).
-        if (!CC_PresetInRange(ccPreset, fk)) continue;
-        if (CC_IsAirbandForFreq(fk) != air) continue;      // same receiver setup only
-        if (((k + span) & 3) == 0) {          // show progress every 4 channels
-            ccPeakProbeF = fk;
-            CC_Render();
-        }
-        CC_Retune(fk);
-        SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
-        uint16_t r = BK4819_GetRSSI();
-        SYSTICK_DelayUs(1000);
-        { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > r) r = r2; }
-        if (r > *pBestR) { *pBestR = r; *pBestF = fk; }
-    }
-}
+// Peak search with a spectrum ("best signal"): the counter reports the
+// frequency it counted, which is not always the channel carrying the
+// strongest signal (adjacent transmitter, overload leakage up to ~0.5 MHz,
+// image, a capture during key-up). Sweep +-500 kHz around it on the channel
+// raster (12.5 kHz FM, 8.33 kHz airband) with normal RSSI reads, draw it as
+// a spectrum while it runs, and move the lock to the strongest channel when
+// it is clearly stronger than the counted one. When the capture locks, the
+// spectrum stays on screen while listening; otherwise Close Call returns to
+// its normal screen. The receiver is left configured like CC_ProbeRssi.
+#define CC_SPEC_HALF_HZ10  50000u   // +-500 kHz
+#define CC_SPEC_MAX        121u     // airband 8.33 kHz: 2*60+1 points
+static uint16_t ccSpec[CC_SPEC_MAX];
+static uint8_t  ccSpecN     = 0;     // points measured so far
+static uint8_t  ccSpecTotal = 0;
+static uint32_t ccSpecLo = 0, ccSpecStep = 0;
+static uint32_t ccSpecMarkF = 0;     // strongest so far / locked channel
+static bool     ccSpecValid = false; // a sweep is available for the lock view
 
-// Peak search ("best signal"): the counter reports the frequency it counted,
-// which is not always the channel carrying the strongest signal (adjacent
-// transmitter, overload leakage, image, a capture during key-up). Find the
-// strongest channel nearby on the raster (12.5 kHz FM, 8.33 kHz airband) and
-// move the lock there when it is clearly stronger than the counted one.
-// The receiver is left configured exactly like CC_ProbeRssi left it.
 static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
 {
     const bool air = CC_IsAirbandForFreq(f);
+    const uint32_t step = air ? 833u : 1250u;
+    const uint32_t c    = CC_SnapToRaster(f);
+    const int half      = (int)(CC_SPEC_HALF_HZ10 / step);   // 60 / 40
     uint32_t bestF = f;
     uint16_t bestR = *pRssi;
 
     ccPeakBusy   = true;
     ccPeakProbeF = f;
     ccSeenFreq   = f;          // big digits show the capture while searching
+    ccSpecLo     = (uint32_t)((int32_t)c - half * (int32_t)step);
+    ccSpecStep   = step;
+    ccSpecTotal  = (uint8_t)(2 * half + 1);
+    ccSpecN      = 0;
+    ccSpecMarkF  = f;
+    ccSpecValid  = true;
     CC_Render();
 
-    if (*pRssi >= CC_STRONG_RSSI)
-        CC_PeakPass(CC_SnapToRaster(f), CC_COARSE_STEP,
-                    (int)(CC_COARSE_SPAN_HZ10 / CC_COARSE_STEP), air, &bestF, &bestR);
-
-    const uint32_t fineStep = air ? 833u : 1250u;
-    CC_PeakPass(CC_SnapToRaster(bestF), fineStep,
-                (int)(CC_PEAK_SPAN_HZ10 / fineStep), air, &bestF, &bestR);
+    for (int k = -half; k <= half; k++) {
+        const uint32_t fk = (uint32_t)((int32_t)c + k * (int32_t)step);
+        uint16_t r = 0;
+        // Blocked / skipped channels ARE measured: if one of them is the top
+        // of the hump, the capture is just its leakage (caller drops it).
+        if (CC_PresetInRange(ccPreset, fk) && CC_IsAirbandForFreq(fk) == air) {
+            CC_Retune(fk);
+            SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
+            r = BK4819_GetRSSI();
+            SYSTICK_DelayUs(1000);
+            { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > r) r = r2; }
+            if (r > bestR) { bestR = r; bestF = fk; ccSpecMarkF = fk; }
+        }
+        if (ccSpecN < CC_SPEC_MAX) ccSpec[ccSpecN++] = r;
+        if ((ccSpecN & 7u) == 0) {             // live picture every 8 points
+            ccPeakProbeF = fk;
+            CC_Render();
+        }
+    }
 
     ccPeakBusy = false;
     if (bestF != f && bestR >= (uint16_t)(*pRssi + CC_PEAK_BETTER)) {
@@ -1359,11 +1364,85 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
         CC_Retune(bestF);
         SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
         *pRssi = bestR;
+        ccSpecMarkF = bestF;
         return bestF;
     }
+    ccSpecMarkF = f;
     CC_Retune(f);
     SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
     return f;
+}
+
+// Spectrum view of the last peak search (while searching and while locked).
+static void CC_RenderSpectrum(void)
+{
+    char line[24];
+
+    // Row 0: frequency (searching: the capture; locked: the channel) + state
+    CC_FormatFreq(line, sizeof(line), ccLocked ? ccFoundFreq : ccSpecMarkF);
+    UI_PrintStringSmallNormal(line, 0, 0, 0);
+    {
+        const char *st = ccPeakBusy ? "PEAK" :
+                         (ccGoneMs > 0) ? "WAIT" : (ccSilentMs > 0) ? "WEAK" : "RX";
+        CC_PrintSmallBoldRight(st, 128);
+    }
+
+    // Row 1: live level while locked, best level while searching
+    if (ccLocked) {
+        const uint16_t r = ccRssiAvg ? ccRssiAvg : ccRssi;
+        snprintf(line, sizeof(line), "%ddBm  %lus", (int)(r >> 1) - 160,
+                 (unsigned long)(ccLockMs / 1000u));
+    } else {
+        snprintf(line, sizeof(line), "+-500k  %u/%u", (unsigned)ccSpecN, (unsigned)ccSpecTotal);
+    }
+    UI_PrintStringSmallNormal(line, 0, 0, 1);
+
+    // Graph y 17..47, auto-scaled on the measured points (min 10 dB range)
+    uint16_t lo = 0xFFFF, hi = 0;
+    for (uint8_t k = 0; k < ccSpecN; k++) {
+        const uint16_t v = ccSpec[k];
+        if (v == 0) continue;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (hi != 0 && ccSpecTotal > 0) {
+        lo = (lo > 4u) ? (uint16_t)(lo - 4u) : 0u;
+        if (hi < (uint16_t)(lo + 20u)) hi = (uint16_t)(lo + 20u);
+        const uint8_t yTop = 17, yBot = 47;
+        for (uint8_t x = 0; x < 128; x++) {
+            const uint16_t a = (uint16_t)((uint32_t)x * ccSpecTotal / 128u);
+            uint16_t b = (uint16_t)((uint32_t)(x + 1) * ccSpecTotal / 128u);
+            if (b <= a) b = (uint16_t)(a + 1);
+            uint16_t r = 0;
+            for (uint16_t k = a; k < b && k < ccSpecN; k++)
+                if (ccSpec[k] > r) r = ccSpec[k];
+            if (r == 0) continue;
+            if (r < lo) r = lo;
+            const uint8_t y0 = (uint8_t)(yBot - (uint32_t)(r - lo) * (yBot - yTop) / (hi - lo));
+            for (uint8_t y = y0; y <= yBot; y++)
+                if (y == y0 || ((x + y) & 1) == 0)
+                    gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
+        }
+        // marker on the strongest / locked channel
+        const uint32_t mf = ccLocked ? ccFoundFreq : ccSpecMarkF;
+        const uint32_t span = ccSpecStep * (uint32_t)(ccSpecTotal - 1);
+        if (span && mf >= ccSpecLo && mf <= ccSpecLo + span) {
+            const uint8_t mx = (uint8_t)((mf - ccSpecLo) * 127u / span);
+            for (uint8_t y = yTop - 1; y <= yBot; y += 3)
+                gFrameBuffer[y >> 3][mx] |= (uint8_t)(1u << (y & 7));
+        }
+    }
+
+    // Row 6 (bottom): the span
+    {
+        const uint32_t hiF = ccSpecLo + ccSpecStep * (uint32_t)(ccSpecTotal ? ccSpecTotal - 1 : 0);
+        CC_FormatFreq(line, sizeof(line), ccSpecLo);
+        GUI_DisplaySmallest(line, 0, 50, false, true);
+        CC_FormatFreq(line, sizeof(line), hiF);
+        GUI_DisplaySmallest(line, 128, 50, false, true);
+    }
+
+    ST7565_BlitFullScreen();
 }
 
 static void CC_ProcessResult(void)
@@ -1699,6 +1778,7 @@ static void CC_ProcessResult(void)
 static void CC_Release(void)
 {
     CC_OpenAudio(false);
+    ccSpecValid = false;           // back to the normal Close Call screen
     // The stale counter latch that used to re-lock the just-released frequency
     // is already handled by the ccArmSettleMs cold window after every re-arm, so
     // no per-frequency cooldown is kept here: back-and-forth traffic on the same
@@ -1765,6 +1845,12 @@ static void CC_Render(void)
 
     const char *presetName = ccPresets[ccPreset].name;
     const bool browsing = (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount);
+
+    // Peak search running, or listening to what it found: spectrum view
+    if (!browsing && ccSpecValid && (ccPeakBusy || ccLocked)) {
+        CC_RenderSpectrum();
+        return;
+    }
 
     // ---- Row 0: band (left) + state (right, bold) ------------------------
     if (browsing) {
