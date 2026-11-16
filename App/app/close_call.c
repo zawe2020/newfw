@@ -415,6 +415,12 @@ static bool     ccLogged     = false;   // this lock already produced a log entr
 static uint8_t  ccToneType   = CC_LOG_TONE_NONE;
 static uint8_t  ccToneCode   = 0;
 static uint16_t ccTonePeekMs = 0;       // remaining settle before reading the tone
+// Tone squelch: once the lock's CTCSS/DCS is identified, audio only plays
+// while that same tone is still measured (CC_TONE_HOLD_MS bridges gaps in
+// the chip's tone meter). Other users on the frequency without that tone,
+// noise and digital stay muted.
+#define CC_TONE_HOLD_MS 1000
+static uint32_t ccToneLastMs = 0;       // ccLockMs when the tone was last seen
 
 // Deferred threshold persistence: the live threshold change is applied at once
 // (squelch + display), but the flash write is postponed until the user stops
@@ -724,10 +730,32 @@ static void CC_ToneText(char *buf, size_t len, uint8_t toneType, uint8_t toneCod
 
 // Poll the CTCSS/DCS detector once. Called repeatedly while locked; the first
 // non-zero result is remembered for the log entry.
+// Is the identified tone (still) on the carrier? Re-reads the tone meter.
+static void CC_ToneTrack(void)
+{
+    uint32_t cdcssFreq = 0;
+    uint16_t ctcssFreq = 0;
+    const BK4819_CssScanResult_t r = BK4819_GetCxCSSScanResult(&cdcssFreq, &ctcssFreq);
+    bool same = false;
+    if (r == BK4819_CSS_RESULT_CTCSS && ccToneType == CC_LOG_TONE_CTCSS)
+        same = (DCS_GetCtcssCode(ctcssFreq) == ccToneCode);
+    else if (r == BK4819_CSS_RESULT_CDCSS && ccToneType == CC_LOG_TONE_DCS)
+        same = (DCS_GetCdcssCode(cdcssFreq) == ccToneCode);
+    if (same) ccToneLastMs = ccLockMs;
+}
+
+// Tone squelch verdict: no tone identified = open; else the tone must have
+// been measured within the last CC_TONE_HOLD_MS.
+static bool CC_ToneOk(void)
+{
+    if (ccToneType == CC_LOG_TONE_NONE) return true;
+    return (ccLockMs - ccToneLastMs) <= CC_TONE_HOLD_MS;
+}
+
 static void CC_TonePoll(void)
 {
     if (CC_IsAirband()) return;
-    if (ccToneType != CC_LOG_TONE_NONE) return;
+    if (ccToneType != CC_LOG_TONE_NONE) { CC_ToneTrack(); return; }
 
     uint32_t cdcssFreq = 0;
     uint16_t ctcssFreq = 0;
@@ -737,12 +765,14 @@ static void CC_TonePoll(void)
         if (code != 0xFF && code < 50) {
             ccToneType = CC_LOG_TONE_CTCSS;
             ccToneCode = code;
+            ccToneLastMs = ccLockMs;
         }
     } else if (r == BK4819_CSS_RESULT_CDCSS) {
         uint8_t code = DCS_GetCdcssCode(cdcssFreq);
         if (code != 0xFF) {
             ccToneType = CC_LOG_TONE_DCS;
             ccToneCode = code;
+            ccToneLastMs = ccLockMs;
         }
     }
 }
@@ -1410,8 +1440,17 @@ static void CC_RenderSpectrum(void)
     // Row 1: live level while locked, best level while searching
     if (ccLocked) {
         const uint16_t r = ccRssiAvg ? ccRssiAvg : ccRssi;
-        snprintf(line, sizeof(line), "%ddBm  %lus", (int)(r >> 1) - 160,
+        snprintf(line, sizeof(line), "%ddBm %lus", (int)(r >> 1) - 160,
                  (unsigned long)(ccLockMs / 1000u));
+        // tone found on this carrier (CTCSS Hz / DCS code), '*' = present now
+        if (ccToneType == CC_LOG_TONE_CTCSS && ccToneCode < 50) {
+            const uint16_t t = CTCSS_Options[ccToneCode];
+            snprintf(line + strlen(line), sizeof(line) - strlen(line), " %u.%u%s",
+                     (unsigned)(t / 10), (unsigned)(t % 10), CC_ToneOk() ? "*" : "");
+        } else if (ccToneType == CC_LOG_TONE_DCS && ccToneCode < 104) {
+            snprintf(line + strlen(line), sizeof(line) - strlen(line), " D%03o%s",
+                     (unsigned)DCS_Options[ccToneCode], CC_ToneOk() ? "*" : "");
+        }
     } else {
         snprintf(line, sizeof(line), "+-500k  %u/%u", (unsigned)ccSpecN, (unsigned)ccSpecTotal);
     }
@@ -2661,7 +2700,7 @@ void APP_RunCloseCall(void)
             // noisy carrier (DMR/TETRA/encrypted data, dead carrier) passes
             // the RSSI gate yet is only hiss/buzz: keep it muted; the silent
             // release below then moves on after CC_SILENT_RELEASE_MS.
-            bool audible = present && (air || ccFmQuiet);
+            bool audible = present && (air || ccFmQuiet) && CC_ToneOk();
 #ifdef ENABLE_AM_FIX
             if (audible && air && !AM_fix_GateIsOpen())
                 audible = false;
