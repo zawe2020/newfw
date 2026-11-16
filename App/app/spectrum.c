@@ -458,6 +458,10 @@ static uint16_t statZooms = 0, statOpens = 0, statAudible = 0;
 static uint8_t  lastListenNoise = 0;    // REG_65 of the last listen tick
 static bool     listenHeard = false;    // this lock already counted as audible
 static bool    zoomActive = false;   // survey zoom running: full proven wait
+// Spans already zoomed this sweep without a result: a later hit inside one
+// of them is not zoomed again (successive zooms crept along a busy area).
+static uint32_t zoomDoneLo[6], zoomDoneHi[6];
+static uint8_t  zoomDoneN = 0;
 
 // AIRBAND SCAN "DX" (key 1): reach further. Opens 6 dB below the user's
 // minimum dBm and holds a fading carrier ~3 s instead of ~1.3 s before
@@ -1319,6 +1323,7 @@ static void InitScanPosition()
     memset(colSum, 0, sizeof(colSum));
     memset(colCnt, 0, sizeof(colCnt));
     candF = 0;
+    zoomDoneN = 0;
     ResetScanStats();
     sweepStartTick = gGlobalSysTickCounter;
     resumeValid = false;
@@ -3209,6 +3214,7 @@ static uint16_t zoomCount = 0;       // points measured so far
 static uint32_t zoomLo = 0, zoomHi = 0, zoomMarkF = 0;
 static bool     zoomView = false;    // zoom picture held during the listen
 static uint32_t zoomShowUntil = 0;   // systick: brief hold after a miss
+static uint32_t zoomCentreF = 0;     // the coarse hit the zoom is centred on
 
 static bool ZoomVisible(void)
 {
@@ -3250,8 +3256,8 @@ static void RenderZoom(void)
     if (zoomHi > zoomLo && zoomMarkF >= zoomLo && zoomMarkF <= zoomHi)
         DrawArrow((uint8_t)((zoomMarkF - zoomLo) * 127u / (zoomHi - zoomLo)));
 
-    DrawF(zoomActive ? (zoomLo + (uint32_t)(zoomCount ? zoomCount - 1 : 0) * ZOOM_STEP)
-                     : zoomMarkF);
+    // the zoom's centre (the hit) while zooming, the carrier found after
+    DrawF(zoomActive ? zoomCentreF : zoomMarkF);
     GUI_DisplaySmallest(zoomActive ? "ZOOM..." : "ZOOM", 0, 1, false, true);
     if (!zoomActive && isListening)
     {
@@ -3275,6 +3281,7 @@ static void ZoomAroundPeak(void)
     zoomActive = true;
     zoomLo = lo;
     zoomHi = hi;
+    zoomCentreF = c;
     zoomMarkF = c;
     zoomCount = 0;
     RenderStatus();
@@ -3384,7 +3391,11 @@ static void UpdateScan()
         {
             // A carrier that a recent zoom already rejected sits within
             // +-150 kHz: don't zoom on it (or its splatter) again
-            if (NearActiveSkip(peak.f, 2500u))   // +-25 kHz: its splatter
+            bool inDone = false;
+            for (uint8_t k = 0; k < zoomDoneN; k++)
+                if (peak.f >= zoomDoneLo[k] && peak.f <= zoomDoneHi[k])
+                    inDone = true;
+            if (inDone || NearActiveSkip(peak.f, 2500u))   // +-25 kHz: splatter
             {
                 ResetPeak();               // falls through as "no hit"
                 zoomSuppressed = true;
@@ -3426,6 +3437,13 @@ static void UpdateScan()
                 }
                 else
                     lastZoomFailF = peak.f;
+            }
+            // remember this span as examined for the rest of the sweep
+            if (zoomed && zoomDoneN < ARRAY_SIZE(zoomDoneLo))
+            {
+                zoomDoneLo[zoomDoneN] = zoomLo;
+                zoomDoneHi[zoomDoneN] = zoomHi;
+                zoomDoneN++;
             }
             ResetPeak();
             if (!IsSurveyPreset())
