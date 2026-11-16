@@ -298,10 +298,44 @@ static uint8_t noiseHighCount = 0;
 // Carriers released for sustained static (digital/encrypted, dead carriers):
 // skipped for NOISE_SKIP_TICKS so the sweep does not re-lock on them every
 // pass ("ttgg ttgg"). Time-limited, so a later voice call there is heard.
-static uint32_t noiseSkipF[4];
-static uint32_t noiseSkipUntil[4];
-static uint8_t  noiseSkipLevel[4];   // escalation: 30 s, 1, 2, 4 min
+static uint32_t noiseSkipF[8];
+static uint32_t noiseSkipUntil[8];
+static uint8_t  noiseSkipLevel[8];   // escalation: 30 s, 1, 2, 4 min
 static uint8_t  noiseSkipNext = 0;
+
+static uint32_t AbsDiff(uint32_t a, uint32_t b) { return (a > b) ? a - b : b - a; }
+
+// Skip carrier f for a while. The same carrier again (entry still in the
+// table, also when expired) reuses its entry and doubles the time, max 4 min.
+static void AddNoiseSkip(uint32_t f)
+{
+    uint8_t slot = noiseSkipNext;
+    uint8_t lvl  = 0;
+    for (uint8_t k = 0; k < ARRAY_SIZE(noiseSkipF); k++)
+    {
+        if (noiseSkipF[k] && AbsDiff(f, noiseSkipF[k]) <= 1249u)
+        {
+            slot = k;
+            lvl  = (uint8_t)(noiseSkipLevel[k] < 3 ? noiseSkipLevel[k] + 1 : 3);
+            break;
+        }
+    }
+    if (slot == noiseSkipNext)
+        noiseSkipNext = (uint8_t)((noiseSkipNext + 1) % ARRAY_SIZE(noiseSkipF));
+    noiseSkipF[slot]     = f;
+    noiseSkipLevel[slot] = lvl;
+    noiseSkipUntil[slot] = gGlobalSysTickCounter + ((uint32_t)NOISE_SKIP_TICKS << lvl);
+}
+
+// An active (not expired) skip within tol of f?
+static bool NearActiveSkip(uint32_t f, uint32_t tol)
+{
+    for (uint8_t k = 0; k < ARRAY_SIZE(noiseSkipF); k++)
+        if (noiseSkipF[k] && AbsDiff(f, noiseSkipF[k]) <= tol &&
+            (int32_t)(noiseSkipUntil[k] - gGlobalSysTickCounter) > 0)
+            return true;
+    return false;
+}
 static uint32_t lastNoiseRelF = 0;   // 1st static release only remembers it
 static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 
@@ -3131,11 +3165,21 @@ static void UpdateScan()
             graphWarmup = false;
 
         UpdatePeakInfo();
-        bool zoomed = false;
+        bool zoomed = false, zoomSuppressed = false;
         if (IsSurveyPreset() && IsPeakOverOpenLevel())
         {
-            ZoomAroundPeak();
-            zoomed = true;
+            // A carrier that a recent zoom already rejected sits within
+            // +-150 kHz: don't zoom on it (or its splatter) again
+            if (NearActiveSkip(peak.f, 15000u))
+            {
+                ResetPeak();               // falls through as "no hit"
+                zoomSuppressed = true;
+            }
+            else
+            {
+                ZoomAroundPeak();
+                zoomed = true;
+            }
         }
         if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
         {
@@ -3147,10 +3191,14 @@ static void UpdateScan()
             TuneToPeak();
             return;
         }
-        if (zoomed)
+        if (zoomed || zoomSuppressed)
         {
-            // nothing real there: forget this hit, or every later phase end
-            // would zoom on the same sweep maximum again
+            // Zoomed but nothing opened (carrier unstable, e.g. digital TDMA,
+            // or below the gate): skip the strongest carrier the zoom found
+            // (30 s, escalating to 4 min), so the sweep does not zoom on the
+            // same busy spot every phase. Then forget this hit.
+            if (zoomed && peak.f && peak.rssi >= GetOpenLevel())
+                AddNoiseSkip(peak.f);
             ResetPeak();
             scanInfo.rssiMax = 0;
             scanInfo.fPeak   = 0;
@@ -3389,26 +3437,7 @@ static void UpdateListening()
                                                     : lastNoiseRelF - peak.f;
         if (lastNoiseRelF && d <= 1249u)
         {
-            // same carrier skipped before (entry still in the table, also
-            // when expired): reuse it and double the skip, up to 4 minutes
-            uint8_t slot = noiseSkipNext;
-            uint8_t lvl  = 0;
-            for (uint8_t k = 0; k < ARRAY_SIZE(noiseSkipF); k++)
-            {
-                const uint32_t dk = (peak.f > noiseSkipF[k]) ? peak.f - noiseSkipF[k]
-                                                             : noiseSkipF[k] - peak.f;
-                if (noiseSkipF[k] && dk <= 1249u)
-                {
-                    slot = k;
-                    lvl  = (uint8_t)(noiseSkipLevel[k] < 3 ? noiseSkipLevel[k] + 1 : 3);
-                    break;
-                }
-            }
-            if (slot == noiseSkipNext)
-                noiseSkipNext = (uint8_t)((noiseSkipNext + 1) % ARRAY_SIZE(noiseSkipF));
-            noiseSkipF[slot]     = peak.f;
-            noiseSkipLevel[slot] = lvl;
-            noiseSkipUntil[slot] = gGlobalSysTickCounter + ((uint32_t)NOISE_SKIP_TICKS << lvl);
+            AddNoiseSkip(peak.f);
             lastNoiseRelF = 0;
         }
         else
