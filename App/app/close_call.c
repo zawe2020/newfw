@@ -306,6 +306,15 @@ static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKI
 static uint16_t ccHintMs       = 0;     // transient message timer
 static uint16_t ccSilentMs     = 0;
 static uint16_t ccRssiAvg      = 0;     // smoothed level while holding
+// "Stuck after the transmission" guard (as in the spectrum scans): track the
+// lock's highest/lowest smoothed level; once it dropped >= 6 dB below what
+// was heard and then sits at that low level (+-3 dB) for 6 s, release - the
+// remaining "carrier" is noise that happens to pass the gate/noise meter.
+#define CC_TAIL_SPREAD   12u    // 6 dB
+#define CC_TAIL_BAND      6u    // 3 dB
+#define CC_TAIL_MS     6000u
+static uint16_t ccTailMin = 0, ccTailMax = 0;
+static uint16_t ccTailMs  = 0;
 // DMR / TDMA digital detector: a TDMA transmitter keys its carrier in 30 ms
 // bursts (60 ms frame), so the level read every 20 ms jumps up and down
 // ~2 of every 3 samples; analog voice FM has a steady level. Counted over
@@ -341,7 +350,12 @@ static uint16_t ccAirFloor    = 0;      // airband AM noise floor (REG_67 at max
 static uint16_t ccFmFloor     = 0;      // FM/other noise floor (REG_67 at normal AGC);
                                         // 0 = not measured yet (gate permissive)
 static uint16_t ccCooldownMs   = 0;     // pause after a failed verify (anti-retry-storm)
-static uint16_t ccArmSettleMs  = 0;     // block counter reads until the gate has re-integrated
+static uint16_t ccArmSettleMs  = 0;
+// Counter watchdog: no result at all for this long while scanning (e.g. the
+// counter hung after a strong transmitter right next to the radio) -> full
+// re-arm, so Close Call recovers without a power cycle.
+#define CC_NO_RESULT_REARM_MS 5000u
+static uint16_t ccNoResultMs   = 0;     // block counter reads until the gate has re-integrated
 static uint32_t ccSkipFreq     = 0;     // last SKIPped frequency
 static uint16_t ccSkipMs       = 0;     // SKIP suppression timer (lets scanning move on)
 static uint16_t ccPathDwellMs  = 0;     // time on the current LNA path while scanning
@@ -900,6 +914,9 @@ static void CC_RestartCounter(void)
 {
     // Stop any pending hardware capture before reconfiguring the front end.
     BK4819_SetFrequencyScan(false);
+    // Make sure every following register write really reaches the chip
+    // (see BK4819_ResyncRegCache).
+    BK4819_ResyncRegCache();
 
     // Re-establish the RX link/DSP so the counter sees a live front end, then
     // force maximum analog gain for faint-carrier pickup. RX_ENABLE is asserted
@@ -1200,6 +1217,9 @@ static void CC_LockOn(uint32_t freq)
     ccSteadyMax = 0;
     ccSteadyMs  = 0;
     ccRssiAvg   = 0;
+    ccTailMin   = 0xFFFF;
+    ccTailMax   = 0;
+    ccTailMs    = 0;
     ccDigPrev   = 0;
     ccDigN      = 0;
     ccDigSwing  = 0;
@@ -1524,6 +1544,7 @@ static void CC_ProcessResult(void)
 
     uint32_t resultFreq = 0;
     if (!BK4819_GetFrequencyScanResult(&resultFreq)) return;
+    ccNoResultMs = 0;                      // the counter is alive
 
     // KA52M scanner: the counter word IS the carrier. The stock scanner
     // retunes straight to the measured word at its native 10 Hz resolution
@@ -2491,6 +2512,15 @@ void APP_RunCloseCall(void)
 
         if (ccCooldownMs >= 20) ccCooldownMs -= 20; else ccCooldownMs = 0;
         if (ccArmSettleMs >= 20) ccArmSettleMs -= 20; else ccArmSettleMs = 0;
+        if (!ccLocked) {
+            ccNoResultMs += 20;
+            if (ccNoResultMs >= CC_NO_RESULT_REARM_MS) {
+                ccNoResultMs = 0;
+                CC_RestartCounter();
+            }
+        } else {
+            ccNoResultMs = 0;
+        }
         // A SKIP expires when its quiet window runs out without being refreshed
         // by the carrier (re-captures / leakage refresh it). Before, the
         // window was counted down but never acted on: a skipped channel stayed
@@ -2705,7 +2735,21 @@ void APP_RunCloseCall(void)
                 else if (noise > 60)  ccFmQuiet = false;
                 present = ccFmQuiet || (CC_GateRssi(false) && ccRssiAvg >= CC_GateRssi(false));
             }
-            const bool gone = !present;
+            bool gone = !present;
+
+            // stuck-on-noise tail (see CC_TAIL_*): treat as gone
+            if (ccRssiAvg > ccTailMax) ccTailMax = ccRssiAvg;
+            if (ccRssiAvg < ccTailMin) ccTailMin = ccRssiAvg;
+            if (ccTailMax >= (uint16_t)(ccTailMin + CC_TAIL_SPREAD) &&
+                ccRssiAvg <= (uint16_t)(ccTailMin + CC_TAIL_BAND)) {
+                if (ccTailMs < 0xFFFFu - 20u) ccTailMs += 20;
+            } else {
+                ccTailMs = 0;
+            }
+            if (ccTailMs >= CC_TAIL_MS) {
+                gone = true;
+                present = false;
+            }
 
             // Audible = carrier present AND (airband) the AM noise gate open,
             // (FM) the chip noise meter says "clean carrier". A strong but

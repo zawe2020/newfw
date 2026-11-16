@@ -78,6 +78,7 @@ void     BK4819_WriteRegister(BK4819_REGISTER_t Register, uint16_t Data);
 void     BK4819_SetRegValue(RegisterSpec s, uint16_t v);
 
 void     BK4819_SetAGC(bool enable);
+void     BK4819_ResyncRegCache(void);
 void BK4819_InitAGC(ModulationMode_t modulation);
 
 void     BK4819_ToggleGpioOut(BK4819_GPIO_PIN_t Pin, bool bSet);

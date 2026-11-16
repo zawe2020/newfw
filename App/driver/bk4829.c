@@ -253,6 +253,19 @@ uint16_t BK4819_ReadRegister(BK4819_REGISTER_t Register)
     return Value;
 }
 
+// Re-read the cached registers from the chip. The write cache skips writes
+// whose value equals the cached one; if the chip's registers changed behind
+// the cache (e.g. a glitch from a strong transmitter right next to the radio)
+// those writes would be skipped forever and the receiver could stay stuck
+// until a power cycle. ReadRegister refreshes each cache entry.
+void BK4819_ResyncRegCache(void)
+{
+    (void)BK4819_ReadRegister(BK4819_REG_30);
+    (void)BK4819_ReadRegister(BK4819_REG_47);
+    (void)BK4819_ReadRegister(BK4819_REG_4A);
+    (void)BK4819_ReadRegister(BK4819_REG_7E);
+}
+
 void BK4819_WriteRegister(BK4819_REGISTER_t Register, uint16_t Data)
 {
     //if(Data == regs_cache[Register])return;
