@@ -466,6 +466,14 @@ static uint8_t uhfSpeed = 0;   // S1 (proven); speed comes from the UHF sub-band
 // survey diagnostics on screen: zooms / opens since the scan started
 static uint16_t statZooms = 0, statOpens = 0, statAudible = 0;
 static uint8_t  lastListenNoise = 0;    // REG_65 of the last listen tick
+// Survey diagnostics: best hit excess over its column floor in the last
+// completed sweep (dB + frequency), and why the last zoom did not open:
+// M = not 6 dB over the zoom's median, G = below the dBm gate,
+// C = failed the open confirmation, O = opened. Zoom best level in dBm.
+static int16_t  sweepBestEx = -999, lastBestEx = -999;
+static uint32_t sweepBestF = 0, lastBestF = 0;
+static char     lastZoomWhy = '-';
+static int16_t  lastZoomDbm = 0;
 static bool     listenHeard = false;    // this lock already counted as audible
 static bool    zoomActive = false;   // survey zoom running: full proven wait
 // Spans already zoomed this sweep without a result: a later hit inside one
@@ -512,6 +520,9 @@ static uint32_t lastZoomFailF = 0;      // 2nd failed zoom in a row -> skip
 static void ResetSurveyFloors(void)
 {
     statZooms = statOpens = statAudible = 0;
+    sweepBestEx = lastBestEx = -999;
+    sweepBestF = lastBestF = 0;
+    lastZoomWhy = '-';
     memset(colFloor, 0, sizeof(colFloor));
     memset(colSum, 0, sizeof(colSum));
     memset(colCnt, 0, sizeof(colCnt));
@@ -2462,6 +2473,22 @@ static void DrawNums()
             sprintf(String, "Z%u O%u A%u", (unsigned)statZooms, (unsigned)statOpens,
                     (unsigned)statAudible);
             GUI_DisplaySmallest(String, (uint8_t)(64 - strlen(String) * 2), 49, false, true);
+
+            // B = best hit of the last sweep: dB over its column + frequency
+            // (a zoom needs +8); L = last zoom result + its best dBm
+            if (lastBestF)
+            {
+                const int16_t ex = lastBestEx / 2;
+                sprintf(String, "B%+d %lu.%03lu", (int)ex,
+                        (unsigned long)(lastBestF / 100000u),
+                        (unsigned long)((lastBestF / 100u) % 1000u));
+                GUI_DisplaySmallest(String, 0, 9, false, true);
+            }
+            if (lastZoomWhy != '-')
+            {
+                sprintf(String, "L%c %d", lastZoomWhy, (int)lastZoomDbm);
+                GUI_DisplaySmallest(String, 128, 9, false, true);
+            }
         }
     }
 }
@@ -3179,6 +3206,10 @@ static void FinalizeCompletedSweep()
             colFloor[c] = fl;
         }
         floorsLearned = true;
+        lastBestEx  = sweepBestEx;
+        lastBestF   = sweepBestF;
+        sweepBestEx = -999;
+        sweepBestF  = 0;
     }
 
     if (! (scanInfo.measurementsCount >> 7)) // if (scanInfo.measurementsCount < 128)
@@ -3344,8 +3375,13 @@ static void ZoomAroundPeak(void)
             while (j > 0 && tmp[j - 1] > v) { tmp[j] = tmp[j - 1]; j--; }
             tmp[j] = v;
         }
+        lastZoomDbm = Rssi2DBm(bestR);
+        lastZoomWhy = '?';
         if (n >= 8 && bestR < (uint16_t)(tmp[n / 2] + FLOOR_MARGIN))
+        {
             bestR = 0;                          // no real carrier: no open
+            lastZoomWhy = 'M';
+        }
     }
     zoomView   = true;                      // held while listening to it
     zoomShowUntil = gGlobalSysTickCounter + 100u;   // 1 s if nothing opens
@@ -3388,6 +3424,11 @@ static void UpdateScan()
         {
             // this phase's best candidate relative to its own column floor
             ResetPeak();
+            if (candF && floorsLearned && candExcess > sweepBestEx)
+            {
+                sweepBestEx = candExcess;
+                sweepBestF  = candF;
+            }
             if (candF && (!floorsLearned || candExcess >= (int16_t)COL_HIT_MARGIN))
             {
                 peak.f    = candF;
@@ -3424,8 +3465,11 @@ static void UpdateScan()
                 if (statZooms < 999) statZooms++;
             }
         }
+        if (zoomed && lastZoomWhy != 'M')
+            lastZoomWhy = IsPeakOverOpenLevel() ? 'C' : 'G';   // 'C' -> 'O' below
         if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
         {
+            if (zoomed) lastZoomWhy = 'O';
             if (IsSurveyPreset() && statOpens < 999) statOpens++;
             listenHeard   = false;
             resumeValid   = true;

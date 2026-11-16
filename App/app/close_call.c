@@ -145,7 +145,12 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 #define CC_FAIL_LEDGER_MS       10000   // ledger entry lifetime (ms)
 #define CC_SKIP_ESCALATE_MS     5000    // 2nd consecutive SKIP of same freq
 #define CC_SKIP_FINAL_MS        15000   // 3rd+ consecutive SKIP of same freq
-#define CC_PATH_DWELL_MS        3000    // max ms on one LNA path while scanning
+// Dual-span presets (VHF+UHF, ALL): the receiver has ONE counter on ONE LNA
+// path at a time, so "both at once" means alternating as fast as the counter
+// allows: one integration gate per path (+ the cold window and ~60 ms to read
+// the fresh capture), i.e. a full VHF+UHF cycle every ~0.85 s (was 3 s each).
+#define CC_PATH_DWELL_UHF_MS    320     // 0.2 s gate, 260 ms cold window
+#define CC_PATH_DWELL_VHF_MS    520     // 0.4 s gate, 460 ms cold window
 
 // ============================================================
 // Tone history (Uniden-style): record sustained, tone-qualified hits
@@ -881,8 +886,8 @@ static void CC_RestartCounter(void)
     // invisible under ALL/VHF+UHF.
     uint8_t gateIndex = CC_PresetSlowGate(ccPreset);
     if (CC_PresetSpansBoth(ccPreset) && !ccFirstUHF)
-        gateIndex = 2u; // 0.8 s on the VHF pass (was 1.6 s: UHF/PMR then
-                        // waited >3 s for its turn; nearby carriers are strong)
+        gateIndex = 1u; // 0.4 s on the VHF pass: fast VHF/UHF alternation
+                        // (was 0.8 s with 3 s per path)
     CC_SetFrequencyScanGate(gateIndex);
 
     SYSTEM_DelayMs(10);
@@ -1997,10 +2002,11 @@ static void CC_Render(void)
         char info[16];
         if (ccLocked)
             snprintf(info, sizeof(info), "%s", CC_IsAirbandForFreq(ccFoundFreq) ? "AM" : "FM");
+        // dual presets alternate the path every ~0.3-0.5 s: show both
         else if (ccPreset == CC_PRESET_VUHF)
-            snprintf(info, sizeof(info), "%s", ccFirstUHF ? "UHF 400-470" : "VHF 118-174");
+            snprintf(info, sizeof(info), "%s", ccFirstUHF ? "VHF+[UHF]" : "[VHF]+UHF");
         else if (CC_PresetSpansBoth(ccPreset))
-            snprintf(info, sizeof(info), "%s", ccFirstUHF ? "UHF 280-470" : "VHF 118-280");
+            snprintf(info, sizeof(info), "%s", "118-470");
         else
             snprintf(info, sizeof(info), "%lu-%lu",
                      (unsigned long)(ccPresets[ccPreset].start / 100000u),
@@ -2469,7 +2475,7 @@ void APP_RunCloseCall(void)
                 ccPathDwellMs = 0;
             }
             ccPathDwellMs += 20;
-            if (ccPathDwellMs >= CC_PATH_DWELL_MS) {
+            if (ccPathDwellMs >= (ccFirstUHF ? CC_PATH_DWELL_UHF_MS : CC_PATH_DWELL_VHF_MS)) {
                 ccPathDwellMs = 0;
                 ccFirstUHF = !ccFirstUHF;
                 lastPathUHF = ccFirstUHF;
