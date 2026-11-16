@@ -2358,14 +2358,15 @@ static bool CC_HandleKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
             break;
 
         case KEY_SIDE2:
-            // BLOCK: never re-capture the shown/locked frequency this session,
-            // then resume scanning.
+            // BLOCK: never re-capture the shown/locked frequency again (also
+            // after power-off; same list as SIDE1 in the scans), resume scanning.
             {
                 uint32_t f = (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount)
                                  ? ccDiscovery[ccDiscoveryView - 1]
                                  : (ccLocked ? ccFoundFreq : (ccLastHitFreq ? ccLastHitFreq : ccSeenFreq));
                 if (f != 0) {
                     CC_Block(f);
+                    SPECTRUM_AddUserBlock(f);   // permanent, shared with the scans
                     ccHintMsg = "BLOCKED";
                     ccHintMs = 800;
                     if (ccLocked && f == ccFoundFreq) CC_Release();

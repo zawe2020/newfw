@@ -115,6 +115,8 @@ static bool IsChipSpur(uint32_t f)
 static const struct { uint32_t lo, hi; } blockedRanges[] = {
     { 16900000u, 16999999u },   // 169.x MHz: encrypted/data only (user request;
                                 // EU 169.4-169.8 is metering/paging/telemetry)
+    { 38000000u, 39999999u },   // 380-400 MHz: C2000 / TETRA (NL emergency
+                                // services) - encrypted digital, only "zzzz"
 };
 
 static bool InBlockedRange(uint32_t f)
@@ -172,6 +174,10 @@ bool SPECTRUM_IsPermanentlyBlocked(uint32_t f)
            NearAny(f, userBlocks, userBlockCount) ||
            IsChipSpur(f);
 }
+
+static void AddUserBlock(uint32_t f);
+// Close Call's BLOCK key adds to the same permanent list (shared, persisted).
+void SPECTRUM_AddUserBlock(uint32_t f) { AddUserBlock(f); }
 
 static void AddUserBlock(uint32_t f)
 {
