@@ -1392,6 +1392,23 @@ static uint32_t ccSpecLo = 0, ccSpecStep = 0;
 static uint32_t ccSpecMarkF = 0;     // strongest so far / locked channel
 static bool     ccSpecValid = false; // a sweep is available for the lock view
 
+// Slower, steadier per-channel reading for the +-500 kHz view: longer
+// settle and the average of n reads 2 ms apart (noise spikes average out,
+// so the strongest channel is picked more reliably).
+#define CC_SPEC_SETTLE_US  10000u
+#define CC_FINE_SETTLE_US  15000u
+static uint16_t CC_SpecMeasure(uint32_t f, uint32_t settleUs, uint8_t n)
+{
+    CC_Retune(f);
+    SYSTICK_DelayUs(settleUs);
+    uint32_t sum = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        if (i) SYSTICK_DelayUs(2000);
+        sum += BK4819_GetRSSI();
+    }
+    return (uint16_t)(sum / n);
+}
+
 static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
 {
     const bool air = CC_IsAirbandForFreq(f);
@@ -1418,11 +1435,7 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
         // Blocked / skipped channels ARE measured: if one of them is the top
         // of the hump, the capture is just its leakage (caller drops it).
         if (CC_PresetInRange(ccPreset, fk) && CC_IsAirbandForFreq(fk) == air) {
-            CC_Retune(fk);
-            SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
-            r = BK4819_GetRSSI();
-            SYSTICK_DelayUs(1000);
-            { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > r) r = r2; }
+            r = CC_SpecMeasure(fk, CC_SPEC_SETTLE_US, 3);
             if (r > bestR) { bestR = r; bestF = fk; ccSpecMarkF = fk; }
         }
         if (ccSpecN < CC_SPEC_MAX) ccSpec[ccSpecN++] = r;
@@ -1430,6 +1443,27 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
             ccPeakProbeF = fk;
             CC_Render();
         }
+    }
+
+    // Fine pass around the best channel: re-measure it and its neighbours
+    // (FM: +-6.25 / +-12.5 kHz, i.e. the PMR/12.5 kHz in-between raster the
+    // 12.5 kHz sweep skips; airband: +-8.33 kHz) slowly, move only when a
+    // neighbour is clearly (>= 1.5 dB) stronger.
+    {
+        const int32_t fs = air ? 833 : 625;
+        const uint32_t c0 = bestF;
+        uint16_t cR = CC_SpecMeasure(c0, CC_FINE_SETTLE_US, 4);
+        uint32_t fF = c0;
+        uint16_t fR = cR;
+        for (int8_t d = -2; d <= 2; d++) {
+            if (d == 0 || (air && (d == -2 || d == 2))) continue;
+            const uint32_t fk = (uint32_t)((int32_t)c0 + d * fs);
+            if (!CC_PresetInRange(ccPreset, fk) || CC_IsAirbandForFreq(fk) != air) continue;
+            const uint16_t r = CC_SpecMeasure(fk, CC_FINE_SETTLE_US, 4);
+            if (r >= (uint16_t)(fR + 3u)) { fR = r; fF = fk; }
+        }
+        if (fF != c0) { bestF = fF; ccSpecMarkF = fF; }
+        if (fR > bestR) bestR = fR;
     }
 
     ccPeakBusy = false;
