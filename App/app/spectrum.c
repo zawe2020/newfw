@@ -3087,40 +3087,6 @@ static void RenderZoom(void)
     GUI_DisplaySmallest(String, 128, 49, false, true);
 }
 
-// Pre-zoom audio check: is there a CLEAN analog carrier (something you can
-// hear) at the coarse hit? The coarse raster is 25 kHz, so probe the hit and
-// +-6.25 / +-12.5 kHz under the listen filter and read the chip noise meter
-// (REG_65, same threshold that mutes the speaker while listening). Static,
-// digital (DMR/TETRA/data) and noise-only hits read high everywhere and are
-// not zoomed. ~150 ms. Note: an idle analog carrier (no voice at that moment)
-// also reads clean - the meter cannot tell voice from a quiet carrier.
-static bool HitHasCleanCarrier(uint32_t c)
-{
-    static const int16_t offs[] = {0, -625, 625, -1250, 1250};
-    bool clean = false;
-    // same receive chain as listening (speaker amp stays off: silent)
-    BK4819_WriteRegister(0x43, listenBWRegValues[settings.listenBw]);
-    ToggleAFDAC(true);
-    ToggleAFBit(true);
-    for (uint8_t k = 0; k < ARRAY_SIZE(offs) && !clean; k++)
-    {
-        const uint32_t f = (uint32_t)((int32_t)c + offs[k]);
-        if (IsBlacklistedFreq(f))
-            continue;
-        SetF(f);
-        SYSTEM_DelayMs(25);
-        uint8_t n1 = (uint8_t)(BK4819_ReadRegister(BK4819_REG_65) & 0x7F);
-        SYSTEM_DelayMs(5);
-        uint8_t n2 = (uint8_t)(BK4819_ReadRegister(BK4819_REG_65) & 0x7F);
-        if (n1 <= NOISE_LVL_OFF && n2 <= NOISE_LVL_OFF)
-            clean = true;
-    }
-    ToggleAFBit(false);
-    ToggleAFDAC(false);
-    BK4819_WriteRegister(0x43, GetBWRegValueForScan());
-    return clean;
-}
-
 static void ZoomAroundPeak(void)
 {
     const uint32_t fs = GetFStart(), fe = GetFEnd();
@@ -3209,12 +3175,7 @@ static void UpdateScan()
                 ResetPeak();               // falls through as "no hit"
                 zoomSuppressed = true;
             }
-            else if (!HitHasCleanCarrier(peak.f))
-            {
-                AddNoiseSkip(peak.f);      // static/digital: no zoom, skip it
-                ResetPeak();
-                zoomSuppressed = true;
-            }
+
             else
             {
                 ZoomAroundPeak();
