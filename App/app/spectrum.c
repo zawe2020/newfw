@@ -289,6 +289,17 @@ static AutoSensitivityProfile autoSensitivity = AUTO_SENS_NORMAL;
 #define LISTEN_RELEASE_LOW_COUNT 4   // consecutive low reads before release
 #define LISTEN_DROP_EXIT_RSSI   20   // 10 dB abrupt drop => leave RX
 static uint8_t listenLowCount = 0;
+// "Stuck on noise" guard: during a lock track the lowest and highest level.
+// Once the level has fallen >= 6 dB below what was heard (the transmission
+// ended) and then sits at that low level (+-3 dB) for ~10 s, the residual
+// is just noise that happens to sit above the gate (local interference,
+// DX gate): release. A long steady transmission (ATIS) never drops, and a
+// weaker reply in a conversation is above the quiet level, so neither is cut.
+#define LISTEN_QUIET_SPREAD   12   // 6 dB: there was a real drop
+#define LISTEN_QUIET_BAND      6   // 3 dB around the lowest level
+#define LISTEN_QUIET_TICKS    31   // x 320 ms = ~10 s
+static uint16_t lsnMin = 0, lsnMax = 0;
+static uint8_t  lsnQuietTicks = 0;
 static uint16_t listenPrevRssi = RSSI_MAX_VALUE;
 #define NOISE_LVL_OFF       48   // stock KA52M NOISE LVL default (0..127)
 #define NOISE_RELEASE_TICKS 10   // 10 x 100 ms of continuous static => release
@@ -1130,6 +1141,9 @@ static void ToggleRX(bool on)
     if (on)
     {
         listenLowCount = 0;
+        lsnMin = 0xFFFF;
+        lsnMax = 0;
+        lsnQuietTicks = 0;
         steadyMin = 0xFFFF;
         steadyMax = 0;
         steadyCount = 0;
@@ -3578,6 +3592,20 @@ static void UpdateListening()
     ToggleAudio(monitorMode || !noiseHigh);   // noiseHigh is never set for AM
     BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, monitorMode || !noiseHigh);
 
+    // stuck-on-noise tracking (see LISTEN_QUIET_*)
+    {
+        const uint16_t r = scanInfo.rssi;
+        if (r > lsnMax) lsnMax = r;
+        if (r < lsnMin) lsnMin = r;
+        if (lsnMax >= (uint16_t)(lsnMin + LISTEN_QUIET_SPREAD) &&
+            r <= (uint16_t)(lsnMin + LISTEN_QUIET_BAND))
+        {
+            if (lsnQuietTicks < 255) lsnQuietTicks++;
+        }
+        else
+            lsnQuietTicks = 0;
+    }
+
     bool keepListening = monitorMode;
     bool noiseRelease = false;
     if (!keepListening)
@@ -3596,6 +3624,11 @@ static void UpdateListening()
         else if (abruptDrop)
         {
             listenLowCount = 0;
+            keepListening = false;
+        }
+        else if (lsnQuietTicks >= LISTEN_QUIET_TICKS)
+        {
+            listenLowCount = 0;     // ~10 s of after-transmission noise
             keepListening = false;
         }
         else if (IsListeningSignalPresent(scanInfo.rssi))
