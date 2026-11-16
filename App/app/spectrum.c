@@ -300,6 +300,16 @@ static uint8_t listenLowCount = 0;
 #define LISTEN_QUIET_TICKS    31   // x 320 ms = ~10 s
 static uint16_t lsnMin = 0, lsnMax = 0;
 static uint8_t  lsnQuietTicks = 0;
+// DMR / TDMA digital detector (FM): the carrier is keyed in 30 ms bursts, so
+// the level read every 20 ms jumps ~2 of every 3 samples; analog voice is
+// steady. Sampled only during the first 0.5 s of a lock (25 reads), then
+// the SPI stays quiet again. Digital -> muted, released and skipped.
+#define DIG_WINDOW 25
+#define DIG_SWING  12           // 6 dB
+#define DIG_MIN     8
+static uint8_t  digN = 0, digSwing = 0, digTick = 0;
+static uint16_t digPrev = 0;
+static bool     digFound = false;
 static uint16_t listenPrevRssi = RSSI_MAX_VALUE;
 #define NOISE_LVL_OFF       48   // stock KA52M NOISE LVL default (0..127)
 #define NOISE_RELEASE_TICKS 10   // 10 x 100 ms of continuous static => release
@@ -1186,6 +1196,9 @@ static void ToggleRX(bool on)
     if (on)
     {
         listenLowCount = 0;
+        digN = digSwing = digTick = 0;
+        digPrev = 0;
+        digFound = false;
         lsnMin = 0xFFFF;
         lsnMax = 0;
         lsnQuietTicks = 0;
@@ -3554,6 +3567,25 @@ static void UpdateListening()
     {
         listenT--;
         SYSTEM_DelayMs(1);
+        // DMR/TDMA check: one RSSI read every 20 ms, first 0.5 s only
+        if (settings.modulationType == MODULATION_FM && !monitorMode &&
+            digN < DIG_WINDOW && ++digTick >= 20)
+        {
+            digTick = 0;
+            const uint16_t r = BK4819_GetRSSI();
+            if (digPrev)
+            {
+                const uint16_t d = (r > digPrev) ? r - digPrev : digPrev - r;
+                if (d >= DIG_SWING) digSwing++;
+            }
+            digPrev = r;
+            if (++digN == DIG_WINDOW && digSwing >= DIG_MIN)
+            {
+                digFound = true;
+                ToggleAudio(false);
+                listenT = 0;            // decide on this tick
+            }
+        }
         return;
     }
 
@@ -3648,8 +3680,9 @@ static void UpdateListening()
     // FM (PMR446 etc.): mute the speaker right away while the chip reports
     // static, instead of playing ~1 s of hiss before the release below.
     // Monitor mode keeps the audio open on purpose.
-    ToggleAudio(monitorMode || !noiseHigh);   // noiseHigh is never set for AM
-    BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, monitorMode || !noiseHigh);
+    const bool hearIt = monitorMode || (!noiseHigh && !digFound);  // AM: noiseHigh never set
+    ToggleAudio(hearIt);
+    BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, hearIt);
 
     // stuck-on-noise tracking (see LISTEN_QUIET_*)
     {
@@ -3669,7 +3702,12 @@ static void UpdateListening()
     bool noiseRelease = false;
     if (!keepListening)
     {
-        if (noiseHigh)
+        if (digFound)
+        {
+            noiseRelease = true;    // digital: release and skip right away
+            lastNoiseRelF = peak.f; // (skip on this first release, see below)
+        }
+        else if (noiseHigh)
         {
             noiseHighCount++;
             if (noiseHighCount < NOISE_RELEASE_TICKS)

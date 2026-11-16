@@ -301,6 +301,18 @@ static const char *ccHintMsg   = 0;     // transient message shown on row 6 (SKI
 static uint16_t ccHintMs       = 0;     // transient message timer
 static uint16_t ccSilentMs     = 0;
 static uint16_t ccRssiAvg      = 0;     // smoothed level while holding
+// DMR / TDMA digital detector: a TDMA transmitter keys its carrier in 30 ms
+// bursts (60 ms frame), so the level read every 20 ms jumps up and down
+// ~2 of every 3 samples; analog voice FM has a steady level. Counted over
+// the first 25 samples (0.5 s) of an FM lock.
+#define CC_DIG_WINDOW   25
+#define CC_DIG_SWING    12      // 6 dB jump between two 20 ms samples
+#define CC_DIG_MIN      8       // >= 8 jumps in the window = TDMA digital
+static uint16_t ccDigPrev  = 0;
+static uint8_t  ccDigN     = 0;
+static uint8_t  ccDigSwing = 0;
+static uint32_t ccDigFreq  = 0;
+static uint8_t  ccDigStreak = 0;
 static bool     ccPeakBusy     = false; // peak search running (UI: TUNE)
 static uint16_t ccSpotRssi     = 0;     // level at the counted (spotted) frequency
 static uint16_t ccPeakRssi     = 0;     // level of the better channel FIND PEAK moved to (0 = no move)
@@ -1152,6 +1164,9 @@ static void CC_LockOn(uint32_t freq)
     ccSteadyMax = 0;
     ccSteadyMs  = 0;
     ccRssiAvg   = 0;
+    ccDigPrev   = 0;
+    ccDigN      = 0;
+    ccDigSwing  = 0;
     ccFmQuiet   = false;     // opens on the first clean noise read (< 52):
                              // starting "quiet" let static at 52..60 play
                              // until the 120 s cap (hysteresis never left)
@@ -2543,6 +2558,39 @@ void APP_RunCloseCall(void)
 #endif
             ccRssi = rssi;
             ccLockMs += 20;
+
+            // DMR/TDMA digital: mute, skip and (3rd time) block it.
+            if (!CC_IsAirbandForFreq(ccFoundFreq) && ccDigN < CC_DIG_WINDOW) {
+                if (ccDigPrev != 0) {
+                    const uint16_t d = (rssi > ccDigPrev) ? rssi - ccDigPrev : ccDigPrev - rssi;
+                    if (d >= CC_DIG_SWING) ccDigSwing++;
+                }
+                ccDigPrev = rssi;
+                if (++ccDigN == CC_DIG_WINDOW && ccDigSwing >= CC_DIG_MIN) {
+                    if (ccDigFreq == ccFoundFreq) ccDigStreak++;
+                    else { ccDigFreq = ccFoundFreq; ccDigStreak = 1; }
+                    GPIO_DisableAudioPath();
+                    ccAudioOn = false;
+                    if (ccDigStreak >= 3) {
+                        CC_Block(ccFoundFreq);
+                        ccHintMsg = "DIGITAL-BLOCK";
+                        ccDigStreak = 0;
+                    } else {
+                        ccSkipFreq = ccFoundFreq;
+                        ccSkipMs   = CC_CAP_FINAL_MS;
+                        ccHintMsg  = "DIGITAL";
+                    }
+                    ccHintMs = 1000;
+                    CC_Release();
+                    ccLastHitCount = 0;
+                    ccLastHitFreq = 0;
+                    ccQualifyMs = 0;
+                    ccGoneMs = 0;
+                    ccLogged = false;
+                    CC_ArmScan();
+                    goto cc_after_hold;
+                }
+            }
 
 #ifdef ENABLE_AM_FIX
             // The normal 10 ms AM servo never runs here (this loop blocks the
