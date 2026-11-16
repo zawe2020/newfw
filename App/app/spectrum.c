@@ -191,6 +191,7 @@ SpectrumSettings settings = {.stepsCount = STEPS_64,
 uint32_t fMeasure = 0;
 uint32_t currentFreq, tempFreq;
 uint16_t rssiHistory[128];
+static uint8_t slotTouched[(ARRAY_SIZE(rssiHistory) + 7) / 8];
 
 // Peak hold: tracks the highest Y per column with timed decay
 static uint8_t  peakHoldY[128];       // Peak Y value per display column (0=top)
@@ -837,23 +838,31 @@ static void TuneToPeak()
         RADIO_SetModulation(wanted);
     }
 
-    // UHF survey sweeps a 25 kHz raster: the transmitter may sit on the
-    // 12.5 kHz in-between channel. Compare the neighbours and listen on the
-    // strongest (narrow listen filter: being 12.5 kHz off = no audio).
+    // UHF survey sweeps a 25 kHz raster (400.000 + n*25k): the transmitter
+    // may sit 6.25 kHz off (PMR446: 446.00625 ...) or 12.5 kHz off. Measure
+    // the centre first, then 0/+-6.25/+-12.5 kHz under the narrow listen
+    // filter, and move only when a neighbour is clearly stronger (>= 3 dB).
     if (activePreset == &presetUhf)
     {
+        static const int16_t offs[] = {-625, 625, -1250, 1250};
+        SetF(scanInfo.f);
+        SYSTEM_DelayMs(5);
         uint32_t best = scanInfo.f;
-        uint16_t bestR = 0;
-        for (int8_t k = -1; k <= 1; k++)
+        uint16_t bestR = GetRssi();
+        const uint16_t centreR = bestR;
+        for (uint8_t k = 0; k < ARRAY_SIZE(offs); k++)
         {
-            const uint32_t fk = (uint32_t)((int32_t)scanInfo.f + k * 1250);
+            const uint32_t fk = (uint32_t)((int32_t)scanInfo.f + offs[k]);
             SetF(fk);
             SYSTEM_DelayMs(5);
             const uint16_t r = GetRssi();
             if (r > bestR) { bestR = r; best = fk; }
         }
-        scanInfo.f = best;
-        peak.f = best;
+        if (bestR >= centreR + 6)
+        {
+            scanInfo.f = best;
+            peak.f = best;
+        }
     }
 
     SetF(scanInfo.f);
@@ -1105,6 +1114,7 @@ static void LoadScanBands()
 // below (a lock may have switched it for listening).
 static void InitScanPosition()
 {
+    memset(slotTouched, 0, sizeof(slotTouched));
     ResetScanStats();
     sweepStartTick = gGlobalSysTickCounter;
 
@@ -1307,6 +1317,10 @@ static uint8_t GetHistorySlot(uint16_t idx)
     return (uint8_t)idx;
 }
 
+// Large sweeps map many steps onto one history column. Per sweep a column
+// keeps the MAX of its steps; the decay towards the new level is applied only
+// on the first step of each sweep (bit cleared in InitScanPosition).
+
 static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 {
     uint8_t slot = GetHistorySlot(idx);
@@ -1323,11 +1337,12 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
     {
         if (prev == RSSI_MAX_VALUE)
             return;
-        // For large sweeps: keep fast attack, soften decay to reduce flicker.
+        const uint8_t bit = (uint8_t)(1u << (slot & 7));
         if (rssi >= prev)
-            rssiHistory[slot] = rssi;
-        else
-            rssiHistory[slot] = (uint16_t)((3u * prev + rssi) >> 2);
+            rssiHistory[slot] = rssi;                        // attack: instant
+        else if (!(slotTouched[slot >> 3] & bit))
+            rssiHistory[slot] = (uint16_t)((3u * prev + rssi) >> 2); // decay once/sweep
+        slotTouched[slot >> 3] |= bit;                       // rest: max-hold
         return;
     }
     // Attack/decay: instant rise, fast fall for stable display
@@ -1341,7 +1356,9 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 static void Measure()
 {
     uint16_t rssi = scanInfo.rssi =
-        (isListening || currentState != SPECTRUM) ? GetRssi() : GetRssiSweep();
+        (activePreset == &presetUhf && !isListening && currentState == SPECTRUM)
+            ? GetRssiSweep()   // new UHF survey only (unproven on BK4829)
+            : GetRssi();       // proven path for airband/PMR/band/range
     SetRssiHistory(scanInfo.i, rssi);
 
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
