@@ -1149,7 +1149,10 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     if (rssi3 > hi) hi = rssi3;
     if (rssi4 < lo) lo = rssi4;
     if (rssi4 > hi) hi = rssi4;
-    return (hi - lo) <= 4;
+    // UHF/SATCOM: the zoom already proved a carrier (+6 dB over the zoom's
+    // median, full settle wait); a weak/far FM signal fluctuates more than
+    // 2 dB over 60 ms, which made the strict check reject real stations.
+    return (hi - lo) <= (IsSurveyPreset() ? 12 : 4);
 }
 
 static void ToggleAudio(bool on)
