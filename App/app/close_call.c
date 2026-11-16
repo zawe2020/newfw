@@ -321,6 +321,13 @@ static uint16_t ccTailMs  = 0;
 // the other's timer, so neither release ever completed (10-15 s holds).
 #define CC_MUTE_RELEASE_MS 3000u
 static uint16_t ccMuteMs  = 0;
+// Audio diagnostics (to build a continuous-digital detector): REG_6F = AF
+// amplitude (dB), REG_6E = dominant AF frequency. Per 1 s window: amplitude
+// min..max (voice has pauses -> wide; digital "zzzz" -> narrow) and the AF
+// frequency at the end of the window. Shown on the lock's spectrum view.
+static uint8_t  ccAmpMin = 0xFF, ccAmpMax = 0, ccAmpN = 0;
+static uint8_t  ccAmpLo = 0, ccAmpHi = 0;       // last full window
+static uint16_t ccAfHz = 0;
 // DMR / TDMA digital detector: a TDMA transmitter keys its carrier in 30 ms
 // bursts (60 ms frame), so the level read every 20 ms jumps up and down
 // ~2 of every 3 samples; analog voice FM has a steady level. Counted over
@@ -1227,6 +1234,8 @@ static void CC_LockOn(uint32_t freq)
     ccTailMax   = 0;
     ccTailMs    = 0;
     ccMuteMs    = 0;
+    ccAmpMin = 0xFF; ccAmpMax = 0; ccAmpN = 0;
+    ccAmpLo = ccAmpHi = 0; ccAfHz = 0;
     ccDigPrev   = 0;
     ccDigN      = 0;
     ccDigSwing  = 0;
@@ -1522,6 +1531,13 @@ static void CC_RenderSpectrum(void)
             for (uint8_t y = yTop - 1; y <= yBot; y += 3)
                 gFrameBuffer[y >> 3][mx] |= (uint8_t)(1u << (y & 7));
         }
+    }
+
+    // audio diagnostics while locked: amplitude range (1 s) + AF frequency
+    if (ccLocked && ccAmpHi) {
+        snprintf(line, sizeof(line), "A%u-%u F%u", (unsigned)ccAmpLo, (unsigned)ccAmpHi,
+                 (unsigned)ccAfHz);
+        GUI_DisplaySmallest(line, 0, 18, false, true);
     }
 
     // Row 6 (bottom): the span
@@ -2653,6 +2669,21 @@ void APP_RunCloseCall(void)
 #endif
             ccRssi = rssi;
             ccLockMs += 20;
+
+            // audio diagnostics (see ccAmp*)
+            {
+                const uint8_t amp = (uint8_t)(BK4819_ReadRegister(0x6F) & 0xFF);
+                if (amp < ccAmpMin) ccAmpMin = amp;
+                if (amp > ccAmpMax) ccAmpMax = amp;
+                if (++ccAmpN >= 50) {
+                    ccAmpLo = ccAmpMin; ccAmpHi = ccAmpMax;
+                    ccAmpMin = 0xFF; ccAmpMax = 0; ccAmpN = 0;
+                    const uint16_t r6e  = BK4819_ReadRegister(0x6E);
+                    const uint16_t nout = (uint16_t)(r6e >> 9);
+                    const uint16_t rout = (uint16_t)(r6e & 0x1FF);
+                    ccAfHz = rout ? (uint16_t)(((uint32_t)nout * 25391u) / rout) : 0;
+                }
+            }
 
             // DMR/TDMA digital: mute, skip and (3rd time) block it.
             if (!CC_IsAirbandForFreq(ccFoundFreq) && ccDigN < CC_DIG_WINDOW) {
