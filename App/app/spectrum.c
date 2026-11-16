@@ -425,6 +425,8 @@ static bool IsSurveyPreset(void)
     return activePreset == &presetUhf || activePreset == &presetSatcom;
 }
 
+
+
 // UHF SCAN speed test (keys 1/7): the settle wait per sweep step, as the
 // max number of glitch-counter polls before the RSSI read. S1 = 50 = the
 // proven wait every scan uses. Lower = faster sweep; too low and the chip is
@@ -432,6 +434,41 @@ static bool IsSurveyPreset(void)
 static const uint8_t uhfGuard[] = {50, 35, 25, 18, 12};
 static uint8_t uhfSpeed = 0;
 static bool    zoomActive = false;   // survey zoom running: full proven wait
+
+// AIRBAND SCAN "DX" (key 1): reach further. Opens 6 dB below the user's
+// minimum dBm and holds a fading carrier ~3 s instead of ~1.3 s before
+// resuming the sweep. Kept until power off; shown as "DX" on the status row.
+#define AIR_DX_DB          6
+#define AIR_DX_RELEASE_LOW 10
+static bool airDx = false;
+static bool AirDxOn(void)
+{
+    return airDx && activePreset == &presetAirband;
+}
+
+// Survey noise floor per display column (UHF/SATCOM): learned from the
+// coarse readings (same speed, same scale) as each column's per-sweep
+// minimum, falls fast / rises slowly. A hit must stand FLOOR_MARGIN above
+// its own column's floor (and above the user's dBm): busy/noisy stretches
+// (420/430 MHz) stop triggering, quiet stretches show weak carriers.
+#define FLOOR_MARGIN 12u                // raw RSSI (0.5 dB) = 6 dB
+static uint16_t colFloor[128];          // 0 = not learned
+static uint16_t colMinSweep[128];       // 0xFFFF = no reading this sweep
+static bool     floorsLearned = false;
+// per-phase hit candidate: largest excess over its column floor
+static uint32_t candF = 0;
+static uint16_t candR = 0, candI = 0;
+static int16_t  candExcess = 0;
+static uint32_t lastZoomFailF = 0;      // 2nd failed zoom in a row -> skip
+
+static void ResetSurveyFloors(void)
+{
+    memset(colFloor, 0, sizeof(colFloor));
+    memset(colMinSweep, 0xFF, sizeof(colMinSweep));
+    floorsLearned = false;
+    candF = 0;
+    lastZoomFailF = 0;
+}
 
 // ACARS data channels inside the voice part of the airband (Europe/global):
 // pre-blocked in the AIRBAND preset so the scan never stops on data bursts.
@@ -1207,6 +1244,8 @@ static void LoadScanBands()
 static void InitScanPosition()
 {
     memset(slotTouched, 0, sizeof(slotTouched));
+    memset(colMinSweep, 0xFF, sizeof(colMinSweep));
+    candF = 0;
     ResetScanStats();
     sweepStartTick = gGlobalSysTickCounter;
     resumeValid = false;
@@ -1309,6 +1348,7 @@ static void ResetBlacklist()
 
 static void RelaunchScan()
 {
+    ResetSurveyFloors();   // new band/step: the old floors do not apply
     InitScan();
     ResetPeak();
     ToggleRX(false);
@@ -1365,8 +1405,10 @@ static uint16_t ComputeTriggerLevel()
     const uint16_t base = ScanFloorBase();
     if (base == 0)
         return RSSI_MAX_VALUE;
-    return SPECTRUM_GateRaw(SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS),
-                            dBmCorrTable[gRxVfo->Band], base);
+    int16_t minDbm = SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS);
+    if (AirDxOn())
+        minDbm = (int16_t)(minDbm - AIR_DX_DB);
+    return SPECTRUM_GateRaw(minDbm, dBmCorrTable[gRxVfo->Band], base);
 }
 
 static void AutoTriggerLevel()
@@ -1457,6 +1499,23 @@ static void Measure()
                      // tried in V0.0.53/54 (UHF): on the BK4829 it reads
                      // before the chain settles -> empty spectrum + false locks
     SetRssiHistory(scanInfo.i, rssi);
+
+    if (IsSurveyPreset() && !isListening && currentState == SPECTRUM && rssi > 0)
+    {
+        const uint8_t slot = GetHistorySlot(scanInfo.i);
+        if (rssi < colMinSweep[slot])
+            colMinSweep[slot] = rssi;
+        const int16_t ex = floorsLearned
+                               ? (int16_t)((int16_t)rssi - (int16_t)colFloor[slot])
+                               : (int16_t)rssi;
+        if (candF == 0 || ex > candExcess)
+        {
+            candF = scanInfo.f;
+            candR = rssi;
+            candI = scanInfo.i;
+            candExcess = ex;
+        }
+    }
 
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
     // measurement, drop instantly to a signal while listening, otherwise
@@ -2148,7 +2207,8 @@ static void DrawStatus()
     // D value with Close Call. 50 = OFF (DYN) uses the fallback delta; the
     // arrow shows the current sweep direction.
     // Minimum capture level (dBm) - UP/DOWN-style adjust via the trigger keys.
-    sprintf(String, "%ddB", (int)SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS));
+    sprintf(String, "%ddB%s", (int)SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS),
+            AirDxOn() ? " DX" : "");
 
     GUI_DisplaySmallest(String, 0, 1, true, true);
 
@@ -2418,11 +2478,22 @@ static void OnKeyDown(uint8_t key) {
         return;
     }
 
+    if (activePreset == &presetAirband && key == KEY_1)
+    {
+        // AIRBAND SCAN: 1 toggles normal / DX (further reach)
+        airDx = !airDx;
+        settings.rssiTriggerLevel = ComputeTriggerLevel();
+        redrawStatus = true;
+        redrawScreen = true;
+        return;
+    }
+
     if (IsSurveyPreset() && (key == KEY_1 || key == KEY_7))
     {
         // UHF SCAN: 1 = faster, 7 = slower (safer); shown as S1..S5
         if (key == KEY_1 && uhfSpeed + 1u < ARRAY_SIZE(uhfGuard)) uhfSpeed++;
         if (key == KEY_7 && uhfSpeed > 0) uhfSpeed--;
+        ResetSurveyFloors();               // other speed = other reading scale
         lastSweepMs  = 0;
         newScanStart = true;
         redrawStatus = true;
@@ -2988,6 +3059,21 @@ static bool NextScanStepInterlaced()
 
 static void FinalizeCompletedSweep()
 {
+    if (IsSurveyPreset())
+    {
+        for (uint8_t c = 0; c < 128; c++)
+        {
+            const uint16_t m = colMinSweep[c];
+            if (m == 0xFFFFu) continue;
+            uint16_t fl = colFloor[c];
+            if (fl == 0)       fl = m;
+            else if (m < fl)   fl = (uint16_t)((fl + m) / 2u);       // fast down
+            else               fl = (uint16_t)(fl + (m - fl + 7u) / 8u); // slow up
+            colFloor[c] = fl;
+        }
+        floorsLearned = true;
+    }
+
     if (! (scanInfo.measurementsCount >> 7)) // if (scanInfo.measurementsCount < 128)
         memset(&rssiHistory[scanInfo.measurementsCount], 0,
                sizeof(rssiHistory) - scanInfo.measurementsCount * sizeof(rssiHistory[0]));
@@ -3128,6 +3214,24 @@ static void ZoomAroundPeak(void)
 
     zoomActive = false;
     zoomMarkF  = best;
+
+    // The zoom judges its best against its OWN readings (full settle wait,
+    // so not the coarse floor's scale): it must stand FLOOR_MARGIN above
+    // the zoom's median, else it is just the local noise/splatter level.
+    {
+        static uint16_t tmp[ZOOM_PTS];   // static: keep it off the 1 KB stack
+        uint16_t n = 0;
+        for (uint16_t k = 0; k < zoomCount; k++)
+        {
+            const uint16_t v = zoomHist[k];
+            if (v == 0) continue;               // blocked points
+            uint16_t j = n++;
+            while (j > 0 && tmp[j - 1] > v) { tmp[j] = tmp[j - 1]; j--; }
+            tmp[j] = v;
+        }
+        if (n >= 8 && bestR < (uint16_t)(tmp[n / 2] + FLOOR_MARGIN))
+            bestR = 0;                          // no real carrier: no open
+    }
     zoomView   = true;                      // held while listening to it
     zoomShowUntil = gGlobalSysTickCounter + 100u;   // 1 s if nothing opens
     redrawStatus = true;
@@ -3164,13 +3268,26 @@ static void UpdateScan()
         if (graphWarmup && interlacePhase == 0)
             graphWarmup = false;
 
-        UpdatePeakInfo();
         bool zoomed = false, zoomSuppressed = false;
+        if (IsSurveyPreset())
+        {
+            // this phase's best candidate relative to its own column floor
+            ResetPeak();
+            if (candF && (!floorsLearned || candExcess >= (int16_t)FLOOR_MARGIN))
+            {
+                peak.f    = candF;
+                peak.rssi = candR;
+                peak.i    = candI;
+            }
+            candF = 0;
+        }
+        else
+            UpdatePeakInfo();
         if (IsSurveyPreset() && IsPeakOverOpenLevel())
         {
             // A carrier that a recent zoom already rejected sits within
             // +-150 kHz: don't zoom on it (or its splatter) again
-            if (NearActiveSkip(peak.f, 15000u))
+            if (NearActiveSkip(peak.f, 2500u))   // +-25 kHz: its splatter
             {
                 ResetPeak();               // falls through as "no hit"
                 zoomSuppressed = true;
@@ -3198,12 +3315,25 @@ static void UpdateScan()
             // or below the gate): skip the strongest carrier the zoom found
             // (30 s, escalating to 4 min), so the sweep does not zoom on the
             // same busy spot every phase. Then forget this hit.
+            // Skip only on the 2nd failure of the same carrier in a row (one
+            // failed confirm on e.g. a PMR channel must not blank it).
             if (zoomed && peak.f && peak.rssi >= GetOpenLevel())
-                AddNoiseSkip(peak.f);
+            {
+                if (lastZoomFailF && AbsDiff(peak.f, lastZoomFailF) <= 1249u)
+                {
+                    AddNoiseSkip(peak.f);
+                    lastZoomFailF = 0;
+                }
+                else
+                    lastZoomFailF = peak.f;
+            }
             ResetPeak();
-            scanInfo.rssiMax = 0;
-            scanInfo.fPeak   = 0;
-            scanInfo.iPeak   = 0;
+            if (!IsSurveyPreset())
+            {
+                scanInfo.rssiMax = 0;
+                scanInfo.fPeak   = 0;
+                scanInfo.iPeak   = 0;
+            }
         }
 
         ++peak.t;
@@ -3413,7 +3543,7 @@ static void UpdateListening()
             listenLowCount = 0;
             keepListening = true;
         }
-        else if (++listenLowCount < LISTEN_RELEASE_LOW_COUNT)
+        else if (++listenLowCount < (AirDxOn() ? AIR_DX_RELEASE_LOW : LISTEN_RELEASE_LOW_COUNT))
         {
             keepListening = true;
         }
