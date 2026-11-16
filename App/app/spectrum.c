@@ -2640,11 +2640,20 @@ static void RenderBandMenu()
     ST7565_BlitFullScreen();
 }
 
+static bool ZoomVisible(void);
+static void RenderZoom(void);
+
 static void RenderSpectrum()
 {
     if (bandMenuOpen)
     {
         RenderBandMenu();
+        return;
+    }
+
+    if (ZoomVisible())
+    {
+        RenderZoom();
         return;
     }
 
@@ -2984,8 +2993,66 @@ static void FinalizeCompletedSweep()
 // anything opens. Finds the real/strongest carrier near the hit (also when
 // the fast coarse sweep read it off or too weak) and filters out false
 // coarse readings: nothing above the gate in the zoom = no lock.
+// The zoom is drawn live as its own +-1 MHz spectrum ("ZOOM"), stays on
+// screen while listening to the carrier it found, and for 1 s otherwise.
 #define ZOOM_HALF_SPAN 100000u   // 1 MHz (10 Hz units)
 #define ZOOM_STEP        1250u   // 12.5 kHz (lock is fine-tuned +-6.25 after)
+#define ZOOM_PTS  ((2u * ZOOM_HALF_SPAN) / ZOOM_STEP + 1u)
+static uint16_t zoomHist[ZOOM_PTS];
+static uint16_t zoomCount = 0;       // points measured so far
+static uint32_t zoomLo = 0, zoomHi = 0, zoomMarkF = 0;
+static bool     zoomView = false;    // zoom picture held during the listen
+static uint32_t zoomShowUntil = 0;   // systick: brief hold after a miss
+
+static bool ZoomVisible(void)
+{
+    return zoomActive || (zoomView && isListening) ||
+           (int32_t)(zoomShowUntil - gGlobalSysTickCounter) > 0;
+}
+
+static void RenderZoom(void)
+{
+    const uint16_t total = (uint16_t)((zoomHi - zoomLo) / ZOOM_STEP + 1u);
+    for (uint8_t x = 0; x < 128; x++)
+    {
+        // max of the zoom points that fall in this column
+        const uint16_t a = (uint16_t)((uint32_t)x * total / 128u);
+        uint16_t b = (uint16_t)((uint32_t)(x + 1) * total / 128u);
+        if (b <= a) b = a + 1;
+        uint16_t r = 0;
+        bool any = false;
+        for (uint16_t k = a; k < b && k < zoomCount; k++)
+        {
+            any = true;
+            if (zoomHist[k] > r) r = zoomHist[k];
+        }
+        if (!any || r == 0)
+            continue;
+        const uint8_t y0 = Rssi2Y(r);
+        for (uint8_t y = y0; y <= DrawingEndY; y++)
+            if (y == y0 || ((x + y) & 1) == 0)
+                PutPixel(x, y, true);
+    }
+    // gate line (dotted)
+    if (settings.rssiTriggerLevel != RSSI_MAX_VALUE && !monitorMode)
+    {
+        const uint8_t gy = Rssi2Y(settings.rssiTriggerLevel);
+        for (uint8_t x = 0; x < 128; x += 4)
+            PutPixel(x, gy, true);
+    }
+    // marker on the carrier found / listened to
+    if (zoomHi > zoomLo && zoomMarkF >= zoomLo && zoomMarkF <= zoomHi)
+        DrawArrow((uint8_t)((zoomMarkF - zoomLo) * 127u / (zoomHi - zoomLo)));
+
+    DrawF(zoomActive ? (zoomLo + (uint32_t)(zoomCount ? zoomCount - 1 : 0) * ZOOM_STEP)
+                     : zoomMarkF);
+    GUI_DisplaySmallest(zoomActive ? "ZOOM..." : "ZOOM", 0, 1, false, true);
+    FormatFrequency(zoomLo, String);
+    GUI_DisplaySmallest(String, 0, 49, false, true);
+    FormatFrequency(zoomHi, String);
+    GUI_DisplaySmallest(String, 128, 49, false, true);
+}
+
 static void ZoomAroundPeak(void)
 {
     const uint32_t fs = GetFStart(), fe = GetFEnd();
@@ -2994,24 +3061,41 @@ static void ZoomAroundPeak(void)
     uint32_t hi = (c + ZOOM_HALF_SPAN < fe) ? c + ZOOM_HALF_SPAN : fe;
 
     zoomActive = true;
+    zoomLo = lo;
+    zoomHi = hi;
+    zoomMarkF = c;
+    zoomCount = 0;
     RenderStatus();
 
     uint32_t best = c;
     uint16_t bestR = 0;
-    for (uint32_t f = lo; f <= hi; f += ZOOM_STEP)
+    for (uint32_t f = lo; f <= hi && zoomCount < ZOOM_PTS; f += ZOOM_STEP)
     {
-        if (IsBlacklistedFreq(f))
-            continue;
-        SetFScan(f);
-        const uint16_t r = GetRssi();
-        if (r > bestR) { bestR = r; best = f; }
-        // feed the display column of this frequency
-        const uint32_t idx = (f - fs) / scanInfo.scanStep;
-        if (idx < scanInfo.measurementsCount)
-            SetRssiHistory((uint16_t)idx, r);
+        uint16_t r = 0;
+        if (!IsBlacklistedFreq(f))
+        {
+            SetFScan(f);
+            r = GetRssi();
+            if (r > bestR) { bestR = r; best = f; }
+            // feed the display column of this frequency
+            const uint32_t idx = (f - fs) / scanInfo.scanStep;
+            if (idx < scanInfo.measurementsCount)
+                SetRssiHistory((uint16_t)idx, r);
+        }
+        zoomHist[zoomCount++] = r;
+        if ((zoomCount & 15u) == 0u)       // live picture every 16 points
+        {
+            zoomMarkF = best;
+            UI_DisplayClear();
+            RenderZoom();
+            ST7565_BlitFullScreen();
+        }
     }
 
     zoomActive = false;
+    zoomMarkF  = best;
+    zoomView   = true;                      // held while listening to it
+    zoomShowUntil = gGlobalSysTickCounter + 100u;   // 1 s if nothing opens
     redrawStatus = true;
     redrawScreen = true;
 
@@ -3135,6 +3219,8 @@ static void UpdateStill()
 // End a listen: back to sweeping (resumes an interrupted interlaced sweep).
 static void ReleaseListen(void)
 {
+    zoomView = false;
+    zoomShowUntil = 0;
     ToggleRX(false);
     ResetScanStats();
     ResetPeak();
@@ -3211,6 +3297,12 @@ static void UpdateListening()
     }
 
     peak.rssi = scanInfo.rssi;
+    // zoom picture: keep the listened carrier's point live
+    if (zoomView && zoomMarkF >= zoomLo && zoomMarkF <= zoomHi)
+    {
+        const uint32_t k = (zoomMarkF - zoomLo + ZOOM_STEP / 2) / ZOOM_STEP;
+        if (k < zoomCount) zoomHist[k] = scanInfo.rssi;
+    }
     rssiSmoothed = rssiSmoothed ? (rssiSmoothed * 3 + scanInfo.rssi) >> 2
                                 : scanInfo.rssi;
     redrawScreen = true;
