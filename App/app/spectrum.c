@@ -417,6 +417,15 @@ static const struct { uint32_t start, stop; char name[12]; } satcomBands[] = {
     {29200000u, 31800000u, "MILSAT UP"}, // MILSATCOM uplinks (ground terminals)
 };
 
+// UHF SCAN sub-bands (UP/DOWN): the full survey plus smaller, faster parts.
+static const struct { uint32_t start, stop; char name[12]; } uhfBands[] = {
+    {40000000u, 47000000u, "UHF"},       // all, 2801 steps
+    {43000000u, 44000000u, "430-440"},   // 70 cm amateur, repeaters
+    {44000000u, 45000000u, "440-450"},   // PMR446, LPD, business
+    {45000000u, 47000000u, "450-470"},   // business / DMR
+    {40000000u, 43000000u, "400-430"},
+};
+
 static const SpectrumPreset_t *activePreset = 0;
 
 // UHF / SATCOM survey sweeps: coarse 25 kHz raster, widest filter, fine-tune.
@@ -432,7 +441,11 @@ static bool IsSurveyPreset(void)
 // proven wait every scan uses. Lower = faster sweep; too low and the chip is
 // read before it settles (empty spectrum, false locks). Kept until power off.
 static const uint8_t uhfGuard[] = {50, 35, 25, 18, 12};
-static uint8_t uhfSpeed = 0;
+static uint8_t uhfSpeed = 0;   // S1 (proven); speed comes from the UHF sub-bands
+// survey diagnostics on screen: zooms / opens since the scan started
+static uint16_t statZooms = 0, statOpens = 0, statAudible = 0;
+static uint8_t  lastListenNoise = 0;    // REG_65 of the last listen tick
+static bool     listenHeard = false;    // this lock already counted as audible
 static bool    zoomActive = false;   // survey zoom running: full proven wait
 
 // AIRBAND SCAN "DX" (key 1): reach further. Opens 6 dB below the user's
@@ -451,9 +464,11 @@ static bool AirDxOn(void)
 // minimum, falls fast / rises slowly. A hit must stand FLOOR_MARGIN above
 // its own column's floor (and above the user's dBm): busy/noisy stretches
 // (420/430 MHz) stop triggering, quiet stretches show weak carriers.
-#define FLOOR_MARGIN 12u                // raw RSSI (0.5 dB) = 6 dB
-static uint16_t colFloor[128];          // 0 = not learned
-static uint16_t colMinSweep[128];       // 0xFFFF = no reading this sweep
+#define FLOOR_MARGIN 12u                // raw RSSI (0.5 dB) = 6 dB (zoom median)
+#define COL_HIT_MARGIN 16u              // 8 dB over the column's typical level
+static uint16_t colFloor[128];          // 0 = not learned (typical = mean)
+static uint16_t colSum[128];            // this sweep: sum / count of readings
+static uint8_t  colCnt[128];
 static bool     floorsLearned = false;
 // per-phase hit candidate: largest excess over its column floor
 static uint32_t candF = 0;
@@ -463,8 +478,10 @@ static uint32_t lastZoomFailF = 0;      // 2nd failed zoom in a row -> skip
 
 static void ResetSurveyFloors(void)
 {
+    statZooms = statOpens = statAudible = 0;
     memset(colFloor, 0, sizeof(colFloor));
-    memset(colMinSweep, 0xFF, sizeof(colMinSweep));
+    memset(colSum, 0, sizeof(colSum));
+    memset(colCnt, 0, sizeof(colCnt));
     floorsLearned = false;
     candF = 0;
     lastZoomFailF = 0;
@@ -1244,7 +1261,8 @@ static void LoadScanBands()
 static void InitScanPosition()
 {
     memset(slotTouched, 0, sizeof(slotTouched));
-    memset(colMinSweep, 0xFF, sizeof(colMinSweep));
+    memset(colSum, 0, sizeof(colSum));
+    memset(colCnt, 0, sizeof(colCnt));
     candF = 0;
     ResetScanStats();
     sweepStartTick = gGlobalSysTickCounter;
@@ -1503,8 +1521,11 @@ static void Measure()
     if (IsSurveyPreset() && !isListening && currentState == SPECTRUM && rssi > 0)
     {
         const uint8_t slot = GetHistorySlot(scanInfo.i);
-        if (rssi < colMinSweep[slot])
-            colMinSweep[slot] = rssi;
+        if (colCnt[slot] < 255 && colSum[slot] <= (uint16_t)(0xFFFFu - rssi))
+        {
+            colSum[slot] = (uint16_t)(colSum[slot] + rssi);
+            colCnt[slot]++;
+        }
         const int16_t ex = floorsLearned
                                ? (int16_t)((int16_t)rssi - (int16_t)colFloor[slot])
                                : (int16_t)rssi;
@@ -2207,8 +2228,7 @@ static void DrawStatus()
     // D value with Close Call. 50 = OFF (DYN) uses the fallback delta; the
     // arrow shows the current sweep direction.
     // Minimum capture level (dBm) - UP/DOWN-style adjust via the trigger keys.
-    sprintf(String, "%ddB%s", (int)SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS),
-            AirDxOn() ? " DX" : "");
+    sprintf(String, "%ddB", (int)SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS));
 
     GUI_DisplaySmallest(String, 0, 1, true, true);
 
@@ -2262,7 +2282,10 @@ static void ShowChannelName(uint32_t f)
     }
     else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0 && scanBandIndex < scanBandCount)
     {
-        snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
+        if (AirDxOn())
+            snprintf(contextName, sizeof(contextName), "AIR DX");   // DX mode visible
+        else
+            snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
     }
     else
     {
@@ -2356,6 +2379,14 @@ static void DrawNums()
 
         FormatFrequency(GetFEnd(), String);
         GUI_DisplaySmallest(String, 128, 49, false, true);
+
+        if (IsSurveyPreset())
+        {
+            // Z = zooms, O = opens since start (shows where hits get lost)
+            sprintf(String, "Z%u O%u A%u", (unsigned)statZooms, (unsigned)statOpens,
+                    (unsigned)statAudible);
+            GUI_DisplaySmallest(String, (uint8_t)(64 - strlen(String) * 2), 49, false, true);
+        }
     }
 }
 
@@ -3063,8 +3094,8 @@ static void FinalizeCompletedSweep()
     {
         for (uint8_t c = 0; c < 128; c++)
         {
-            const uint16_t m = colMinSweep[c];
-            if (m == 0xFFFFu) continue;
+            if (colCnt[c] == 0) continue;
+            const uint16_t m = (uint16_t)(colSum[c] / colCnt[c]);   // typical level
             uint16_t fl = colFloor[c];
             if (fl == 0)       fl = m;
             else if (m < fl)   fl = (uint16_t)((fl + m) / 2u);       // fast down
@@ -3167,6 +3198,12 @@ static void RenderZoom(void)
     DrawF(zoomActive ? (zoomLo + (uint32_t)(zoomCount ? zoomCount - 1 : 0) * ZOOM_STEP)
                      : zoomMarkF);
     GUI_DisplaySmallest(zoomActive ? "ZOOM..." : "ZOOM", 0, 1, false, true);
+    if (!zoomActive && isListening)
+    {
+        // chip noise meter while listening: <= 48 = clean (speaker on)
+        sprintf(String, "N%u", (unsigned)lastListenNoise);
+        GUI_DisplaySmallest(String, 0, 8, false, true);
+    }
     FormatFrequency(zoomLo, String);
     GUI_DisplaySmallest(String, 0, 49, false, true);
     FormatFrequency(zoomHi, String);
@@ -3273,7 +3310,7 @@ static void UpdateScan()
         {
             // this phase's best candidate relative to its own column floor
             ResetPeak();
-            if (candF && (!floorsLearned || candExcess >= (int16_t)FLOOR_MARGIN))
+            if (candF && (!floorsLearned || candExcess >= (int16_t)COL_HIT_MARGIN))
             {
                 peak.f    = candF;
                 peak.rssi = candR;
@@ -3283,7 +3320,12 @@ static void UpdateScan()
         }
         else
             UpdatePeakInfo();
-        if (IsSurveyPreset() && IsPeakOverOpenLevel())
+        // Survey: once the column floors are learned, a hit standing 8 dB
+        // over its column zooms regardless of the dBm setting (fast coarse
+        // readings come out low); the dBm gate then applies to the zoom's
+        // properly settled best reading.
+        if (IsSurveyPreset() && peak.f &&
+            (floorsLearned || IsPeakOverOpenLevel()))
         {
             // A carrier that a recent zoom already rejected sits within
             // +-150 kHz: don't zoom on it (or its splatter) again
@@ -3297,10 +3339,13 @@ static void UpdateScan()
             {
                 ZoomAroundPeak();
                 zoomed = true;
+                if (statZooms < 999) statZooms++;
             }
         }
         if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
         {
+            if (IsSurveyPreset() && statOpens < 999) statOpens++;
+            listenHeard   = false;
             resumeValid   = true;
             resumeI       = scanInfo.i;
             resumeF       = scanInfo.f;
@@ -3454,9 +3499,18 @@ static void UpdateListening()
 
     if (currentState == SPECTRUM)
     {
-        BK4819_WriteRegister(0x43, GetBWRegValueForScan());
-        Measure();
-        BK4819_WriteRegister(0x43, listenBWRegValues[settings.listenBw]);
+        // UHF/SATCOM: the sweep filter is in 25k mode, the listen filter in
+        // 12.5k mode. Flipping the mode every tick and reading the noise
+        // meter right after made it report static -> the speaker stayed
+        // muted and every lock was released. Measure on the listen filter.
+        if (IsSurveyPreset())
+            Measure();
+        else
+        {
+            BK4819_WriteRegister(0x43, GetBWRegValueForScan());
+            Measure();
+            BK4819_WriteRegister(0x43, listenBWRegValues[settings.listenBw]);
+        }
     }
     else
     {
@@ -3506,9 +3560,15 @@ static void UpdateListening()
     // releases instead of holding the channel until a manual SKIP. AM is
     // exempt: the chip noise indicator is not meaningful there and airband
     // weak signals must never be dropped.
+    lastListenNoise = (uint8_t)(BK4819_ReadRegister(BK4819_REG_65) & 0x007F);
     const bool noiseHigh =
         settings.modulationType != MODULATION_AM &&
-        (BK4819_ReadRegister(BK4819_REG_65) & 0x007F) > NOISE_LVL_OFF;
+        lastListenNoise > NOISE_LVL_OFF;
+    if (!noiseHigh && !listenHeard)
+    {
+        listenHeard = true;
+        if (IsSurveyPreset() && statAudible < 999) statAudible++;
+    }
     if (!noiseHigh)
         noiseHighCount = 0;
 
@@ -3721,6 +3781,16 @@ void APP_RunSpectrum()
         scanBandIndex = 0;
         settings.scanStepIndex = activePreset->stepIdx;
         settings.listenBw      = activePreset->listenBw;
+        if (activePreset == &presetUhf)
+        {
+            for (uint8_t k = 0; k < ARRAY_SIZE(uhfBands); k++)
+            {
+                scanBands[k].start = uhfBands[k].start;
+                scanBands[k].stop  = uhfBands[k].stop;
+                memcpy(scanBands[k].name, uhfBands[k].name, sizeof(scanBands[k].name));
+            }
+            scanBandCount = ARRAY_SIZE(uhfBands);
+        }
         if (activePreset == &presetSatcom)
         {
             for (uint8_t k = 0; k < ARRAY_SIZE(satcomBands); k++)
