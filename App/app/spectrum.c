@@ -453,6 +453,17 @@ static const struct { uint32_t start, stop; char name[12]; } uhfBands[] = {
     {40000000u, 43000000u, "400-430"},
 };
 
+// MIL AIR: military aviation UHF AM band 225-380 MHz (above 380 is C2000/
+// TETRA in NL), 25 kHz raster, in four parts on UP/DOWN (<= 1601 steps each).
+static const SpectrumPreset_t presetMil = {
+    22500000u, 26250000u, "MIL AIR", S_STEP_25_0kHz, MODULATION_AM, BK4819_FILTER_BW_WIDE};
+static const struct { uint32_t start, stop; char name[12]; } milBands[] = {
+    {22500000u, 26250000u, "MIL 225-262"},   // incl. 243.000 guard
+    {26250000u, 30000000u, "MIL 262-300"},
+    {30000000u, 34000000u, "MIL 300-340"},
+    {34000000u, 37997500u, "MIL 340-380"},
+};
+
 static const SpectrumPreset_t *activePreset = 0;
 
 // UHF / SATCOM survey sweeps: coarse 25 kHz raster, widest filter, fine-tune.
@@ -3964,6 +3975,16 @@ void APP_RunSpectrum()
         scanBandIndex = 0;
         settings.scanStepIndex = activePreset->stepIdx;
         settings.listenBw      = activePreset->listenBw;
+        if (activePreset == &presetMil)
+        {
+            for (uint8_t k = 0; k < ARRAY_SIZE(milBands); k++)
+            {
+                scanBands[k].start = milBands[k].start;
+                scanBands[k].stop  = milBands[k].stop;
+                memcpy(scanBands[k].name, milBands[k].name, sizeof(scanBands[k].name));
+            }
+            scanBandCount = ARRAY_SIZE(milBands);
+        }
         if (activePreset == &presetUhf)
         {
             for (uint8_t k = 0; k < ARRAY_SIZE(uhfBands); k++)
@@ -4074,6 +4095,14 @@ void APP_RunSpectrum()
 void APP_RunAirbandSpectrum(void)
 {
     requestedPreset = &presetAirband;
+    APP_RunSpectrum();
+    activePreset = 0;
+}
+
+// Quick Menu: military aviation UHF (AM) 225-380 MHz.
+void APP_RunMilSpectrum(void)
+{
+    requestedPreset = &presetMil;
     APP_RunSpectrum();
     activePreset = 0;
 }
