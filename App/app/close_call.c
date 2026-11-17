@@ -1294,6 +1294,7 @@ static void CC_FailRemove(int idx)
 // runs per call; returns true while a pass is in progress so the caller skips
 // the hardware-counter poll for that iteration.
 // ---------------------------------------------------------------------------
+static uint16_t CC_SpecMeasure(uint32_t f, uint32_t settleUs, uint8_t n);
 static bool     ccAirSweeping      = false;
 static uint32_t ccAirSweepNext     = 0;
 static uint32_t ccAirSweepBestF    = 0;
@@ -1303,13 +1304,12 @@ static uint16_t ccAirSweepQuietMs  = 0;
 static bool CC_AirSweepTick(void)
 {
     if (!ccAirSweeping) {
-        if (ccPreset != CC_PRESET_AIR || ccLocked ||
-            ccCooldownMs > 0 || ccArmSettleMs > 0) {
+        // AIR: the counter rarely sees weak aircraft (-90..-110 dBm), so the
+        // RSSI sweep IS the scanner here: run back-to-back, without waiting
+        // for the counter's cold window or a quiet period (that made one
+        // round ~7 s - longer than most aircraft transmissions).
+        if (ccPreset != CC_PRESET_AIR || ccLocked || ccCooldownMs > 0) {
             ccAirSweepQuietMs = 0;
-            return false;
-        }
-        if (ccAirSweepQuietMs < CC_AIR_SWEEP_QUIET_MS) {
-            ccAirSweepQuietMs += 20;    // ~20 ms per loop pass
             return false;
         }
         // Start a pass: park the counter, configure the airband RX chain.
@@ -1332,7 +1332,22 @@ static bool CC_AirSweepTick(void)
             if (ccAirSweepBestF != 0) {
                 uint32_t f = ccAirSweepBestF;
                 if (ccDiscoveryView == 0) CC_Discover(f, ccAirSweepBestRssi);
-                const uint16_t probe = CC_ProbeRssi(f);
+                uint16_t probe = CC_ProbeRssi(f);
+                // centre on the 8.33 kHz channel: 2 of 3 sit 8.33 kHz off
+                // the 25 kHz sweep raster
+                {
+                    uint32_t bf = f;
+                    uint16_t br = probe;
+                    for (int8_t d = -1; d <= 1; d += 2) {
+                        const uint32_t fk = (uint32_t)((int32_t)f + d * 833);
+                        if (CC_IsBlocked(fk)) continue;
+                        const uint16_t rk = CC_SpecMeasure(fk, 10000u, 3);
+                        if (rk >= (uint16_t)(br + 4u)) { br = rk; bf = fk; }
+                    }
+                    if (bf != f) { f = bf; probe = br; }
+                    CC_Retune(f);
+                    SYSTICK_DelayUs(5000);
+                }
                 if (CC_Verify(&f, probe)) {
                     CC_FailRemove(CC_FailFind(f));
                     ccDefFreq = 0;
@@ -1340,14 +1355,10 @@ static bool CC_AirSweepTick(void)
                     ccDefMs   = 0;
                     CC_LockOn(f);
                 } else {
-                    ccCooldownMs  = CC_VERIFY_COOLDOWN_MS;
+                    ccCooldownMs  = CC_VERIFY_COOLDOWN_MS;   // next pass right after
                     ccSeenFreq    = f;
                     ccLastHitFreq = 0;
-                    CC_RestartCounter();
-                    ccArmSettleMs = CC_ARM_SETTLE_MS_FAST;
                 }
-            } else {
-                CC_RestartCounter();
             }
             return true;
         }
@@ -1360,6 +1371,10 @@ static bool CC_AirSweepTick(void)
             !(ccSkipFreq != 0 && ccAirSweepNext == ccSkipFreq)) {
             ccAirSweepBestRssi = r;
             ccAirSweepBestF    = ccAirSweepNext;
+            // act now instead of at the end of the ~3 s pass: the next
+            // iteration hands this channel to the verify/lock path
+            ccAirSweepNext = ccPresets[CC_PRESET_AIR].stop + CC_AIR_SWEEP_STEP;
+            continue;
         }
         ccAirSweepNext += CC_AIR_SWEEP_STEP;
     }
@@ -2687,7 +2702,7 @@ void APP_RunCloseCall(void)
 
         if (ccCooldownMs >= 20) ccCooldownMs -= 20; else ccCooldownMs = 0;
         if (ccArmSettleMs >= 20) ccArmSettleMs -= 20; else ccArmSettleMs = 0;
-        if (!ccLocked && !ccAirSweeping) {   // the AIR sweep parks the counter
+        if (!ccLocked && ccPreset != CC_PRESET_AIR) {   // AIR scans by sweep, not counter
             ccNoResultMs += 20;
             if (ccNoResultMs >= CC_NO_RESULT_REARM_MS) {
                 ccNoResultMs = 0;
