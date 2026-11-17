@@ -1609,6 +1609,58 @@ static void CC_RenderSpectrum(void)
     ST7565_BlitFullScreen();
 }
 
+// Pre-lock takeover: the +-500 kHz search keeps the counter blind for
+// 1.5-2 s. For a weak FM capture, run one counter gate afterwards: a carrier
+// that is clearly stronger (CC_DEFER_MARGIN, 6 dB) outside the span just
+// swept takes over. Once per capture (no ping-pong). The receiver is left
+// configured (CC_ProbeRssi) on whichever channel is returned in *pF/*pR.
+#define CC_WEAK_LOCK_RSSI 140u    // -90 dBm (REG_67): weaker captures peek
+static bool CC_PeekStronger(uint32_t curF, uint16_t curR, uint32_t *pF, uint16_t *pR)
+{
+    CC_RestartCounter();                          // cold window + stale snapshot
+    uint16_t waitMs = (uint16_t)(ccArmSettleMs + 120u);
+    uint32_t res = 0;
+    bool got = false;
+    while (waitMs >= 20u) {
+        SYSTEM_DelayMs(20);
+        waitMs -= 20u;
+        if (ccArmSettleMs >= 20u) { ccArmSettleMs -= 20u; continue; }
+        ccArmSettleMs = 0;
+        if (BK4819_GetFrequencyScanResult(&res)) {
+            if (ccStaleLatchValid) {
+                int32_t sd = (int32_t)res - (int32_t)ccStaleLatchFreq;
+                if (sd < 0) sd = -sd;
+                if (sd <= (int32_t)CC_CONSISTENT_TOL) continue;   // old latch
+            }
+            got = true;
+            break;
+        }
+    }
+    ccNoResultMs = 0;
+
+    if (got) {
+        res = CC_SnapToRaster(res);
+        int32_t d = (int32_t)res - (int32_t)curF;
+        if (d < 0) d = -d;
+        int32_t sk = (int32_t)res - (int32_t)ccSkipFreq;
+        if (sk < 0) sk = -sk;
+        if (d > (int32_t)CC_SPEC_HALF_HZ10 &&
+            CC_PresetInRange(ccPreset, res) && !CC_IsAirbandForFreq(res) &&
+            !CC_IsBlocked(res) && res != ccDigFreq &&
+            !(ccSkipFreq != 0 && sk <= (int32_t)CC_CONSISTENT_TOL)) {
+            const uint16_t r = CC_ProbeRssi(res);
+            if (r >= (uint16_t)(curR + CC_DEFER_MARGIN)) {
+                *pF = res;
+                *pR = r;
+                return true;
+            }
+        }
+    }
+    *pF = curF;
+    *pR = CC_ProbeRssi(curF);                     // back on the original channel
+    return false;
+}
+
 static void CC_ProcessResult(void)
 {
     // Back off after a failed verify: without this a steady carrier on a
@@ -1848,6 +1900,29 @@ static void CC_ProcessResult(void)
             return;
         }
         resultFreq = peakF;
+    }
+
+    // A stronger carrier elsewhere takes over before we listen (weak FM).
+    if (!CC_IsAirbandForFreq(resultFreq) && probeRssi < CC_WEAK_LOCK_RSSI) {
+        uint32_t nf;
+        uint16_t nr;
+        if (CC_PeekStronger(resultFreq, probeRssi, &nf, &nr)) {
+            ccHintMsg  = "STRONGER";
+            ccHintMs   = 1000;
+            ccSpotRssi = nr;
+            ccPeakRssi = 0;
+            const uint32_t pk = CC_PeakSearch(nf, &nr);
+            if (pk != nf) ccPeakRssi = nr;
+            if (CC_IsBlocked(pk)) {               // its peak is a blocked carrier
+                ccLastHitCount = 0;
+                ccLastHitFreq  = 0;
+                ccCooldownMs   = CC_VERIFY_COOLDOWN_MS;
+                CC_RestartCounter();
+                return;
+            }
+            resultFreq = pk;
+        }
+        probeRssi = nr;
     }
 
     // Record every counter capture that survives the filters so the scrollable
@@ -2593,7 +2668,7 @@ void APP_RunCloseCall(void)
 
         if (ccCooldownMs >= 20) ccCooldownMs -= 20; else ccCooldownMs = 0;
         if (ccArmSettleMs >= 20) ccArmSettleMs -= 20; else ccArmSettleMs = 0;
-        if (!ccLocked) {
+        if (!ccLocked && !ccAirSweeping) {   // the AIR sweep parks the counter
             ccNoResultMs += 20;
             if (ccNoResultMs >= CC_NO_RESULT_REARM_MS) {
                 ccNoResultMs = 0;
