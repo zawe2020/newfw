@@ -115,8 +115,10 @@ static bool IsChipSpur(uint32_t f)
 static const struct { uint32_t lo, hi; } blockedRanges[] = {
     { 16900000u, 16999999u },   // 169.x MHz: encrypted/data only (user request;
                                 // EU 169.4-169.8 is metering/paging/telemetry)
-    { 38000000u, 39999999u },   // 380-400 MHz: C2000 / TETRA (NL emergency
-                                // services) - encrypted digital, only "zzzz"
+    { 38000000u, 38499999u },   // 380-385 / 390-395 MHz: C2000 / TETRA (NL
+    { 39000000u, 39499999u },   // emergency services), encrypted. 385-390 and
+                                // 395-400 stay open: military aviation uses
+                                // them (e.g. Rapcon West 399.725)
 };
 
 static bool InBlockedRange(uint32_t f)
@@ -453,15 +455,17 @@ static const struct { uint32_t start, stop; char name[12]; } uhfBands[] = {
     {40000000u, 43000000u, "400-430"},
 };
 
-// MIL AIR: military aviation UHF AM band 225-380 MHz (above 380 is C2000/
-// TETRA in NL), 25 kHz raster, in four parts on UP/DOWN (<= 1601 steps each).
+// MIL AIR: military aviation UHF AM band 225-400 MHz, 25 kHz raster, in
+// five parts on UP/DOWN (<= 1601 steps each); the C2000/TETRA parts
+// 380-385 / 390-395 are blocked and skipped.
 static const SpectrumPreset_t presetMil = {
     22500000u, 26250000u, "MIL AIR", S_STEP_25_0kHz, MODULATION_AM, BK4819_FILTER_BW_WIDE};
 static const struct { uint32_t start, stop; char name[12]; } milBands[] = {
     {22500000u, 26250000u, "MIL 225-262"},   // incl. 243.000 guard
     {26250000u, 30000000u, "MIL 262-300"},
     {30000000u, 34000000u, "MIL 300-340"},
-    {34000000u, 37997500u, "MIL 340-380"},
+    {34000000u, 38000000u, "MIL 340-380"},
+    {38000000u, 40000000u, "MIL 380-400"},   // 385-390, 395-400 (Rapcon West)
 };
 
 static const SpectrumPreset_t *activePreset = 0;

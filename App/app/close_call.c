@@ -875,8 +875,11 @@ static void CC_OpenAudio(bool on)
 
 static bool CC_IsAirbandForFreq(uint32_t f)
 {
-    // Airband is 108..137 MHz civil air (10 Hz units).
-    return (f >= 10800000u && f <= 13700000u);
+    // AM: 108..137 MHz civil air, and 225..400 MHz military air while the
+    // MIL-AIR preset is active (military aviation UHF is AM too; it was
+    // demodulated as FM). 10 Hz units.
+    if (f >= 10800000u && f <= 13700000u) return true;
+    return ccPreset == CC_PRESET_MILAIR && f >= 22500000u && f < 40000000u;
 }
 
 static bool CC_IsAirband(void)
