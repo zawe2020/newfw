@@ -1409,6 +1409,7 @@ static uint16_t CC_SpecMeasure(uint32_t f, uint32_t settleUs, uint8_t n)
     return (uint16_t)(sum / n);
 }
 
+static void CC_AdjustThreshold(int8_t dir);
 static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
 {
     const bool air = CC_IsAirbandForFreq(f);
@@ -1439,6 +1440,16 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
             if (r > bestR) { bestR = r; bestF = fk; ccSpecMarkF = fk; }
         }
         if (ccSpecN < CC_SPEC_MAX) ccSpec[ccSpecN++] = r;
+        // UP/DOWN (minimum dBm) also work during this ~2 s search
+        {
+            static KEY_Code_t prevK = KEY_INVALID;
+            const KEY_Code_t kk = KEYBOARD_GetKey();
+            if (kk != prevK && (kk == KEY_UP || kk == KEY_DOWN)) {
+                CC_AdjustThreshold(kk == KEY_UP ? +1 : -1);
+                CC_Render();
+            }
+            prevK = kk;
+        }
         if ((ccSpecN & 7u) == 0) {             // live picture every 8 points
             ccPeakProbeF = fk;
             CC_Render();
@@ -1501,7 +1512,9 @@ static void CC_RenderSpectrum(void)
     }
 
     // Row 1: hint (e.g. TONE SQL ON), live level while locked, progress while searching
-    if (ccHintMs > 0 && ccHintMsg) {
+    if (ccThrHintMs > 0) {
+        snprintf(line, sizeof(line), "MIN %ddBm<", (int)ccMinDbm);   // UP/DOWN
+    } else if (ccHintMs > 0 && ccHintMsg) {
         snprintf(line, sizeof(line), "%s", ccHintMsg);
     } else if (ccLocked) {
         const uint16_t r = ccRssiAvg ? ccRssiAvg : ccRssi;
@@ -1567,6 +1580,12 @@ static void CC_RenderSpectrum(void)
             const uint8_t gy = CC_Y(gate);
             for (uint8_t x = 0; x < 128; x += 3)
                 gFrameBuffer[gy >> 3][x] ^= (uint8_t)(1u << (gy & 7));
+        }
+        // the minimum dBm set with UP/DOWN, left above the gate line
+        {
+            const uint8_t gy = (gate && gate < hi) ? CC_Y(gate) : yTop + 6;
+            snprintf(line, sizeof(line), "MIN%d", (int)ccMinDbm);
+            GUI_DisplaySmallest(line, 0, (uint8_t)(gy > yTop + 6 ? gy - 6 : yTop), false, true);
         }
 
         // marker: small arrow above the found / locked channel
