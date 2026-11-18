@@ -513,9 +513,40 @@ static uint8_t  zoomDoneN = 0;
 #define AIR_DX_DB          6
 #define AIR_DX_RELEASE_LOW 10
 static bool airDx = false;
+// AIRBAND SCAN "KA" (key 6): listen with the KA-52M V8 AM receive settings
+// (read from that firmware's AM mode setup): AM gain tables REG_10..13 =
+// 007A/027B/037B/03BE, REG_14 = 0, AGC thresholds REG_49 = 0x1920 (engage
+// from ~32/50 dB instead of 66/84), REG_7B = 0x8420, chip AGC on, and the
+// normal IF (REG_3D = 0x2AAB) instead of zero-IF. Applied for the listen
+// only; the sweep keeps its own settings. Kept until power off.
+static bool airKa = false;
+static bool airKaApplied = false;
 static bool AirDxOn(void)
 {
     return airDx && activePreset == &presetAirband;
+}
+
+static void AirKaApply(void)
+{
+    BK4819_WriteRegister(BK4819_REG_10, 0x007A);
+    BK4819_WriteRegister(BK4819_REG_11, 0x027B);
+    BK4819_WriteRegister(BK4819_REG_12, 0x037B);
+    BK4819_WriteRegister(BK4819_REG_13, 0x03BE);
+    BK4819_WriteRegister(BK4819_REG_14, 0x0000);
+    BK4819_WriteRegister(BK4819_REG_49, 0x1920);
+    BK4819_WriteRegister(BK4819_REG_7B, 0x8420);
+    BK4819_SetAGC(true);
+    BK4819_WriteRegister(BK4819_REG_3D, 0x2AAB);
+    airKaApplied = true;
+}
+
+static void AirKaRestore(void)
+{
+    if (!airKaApplied) return;
+    airKaApplied = false;
+    RADIO_InvalidateAGC();          // next RADIO_SetupAGC rewrites the tables
+    BK4819_WriteRegister(BK4819_REG_3D,
+                         settings.modulationType == MODULATION_AM ? 0 : 0x2AAB);
 }
 
 // Listen filter. AIR DX listens through the narrower RF filter (12.5k mode,
@@ -1135,6 +1166,9 @@ static void TuneToPeak()
     // channel and made the airband scan sound much worse - removed.)
 
     SetF(scanInfo.f);
+
+    if (airKa && activePreset == &presetAirband && isListening)
+        AirKaApply();
 }
 
 static void DeInitSpectrum()
@@ -1232,6 +1266,8 @@ static void ToggleRX(bool on)
     #endif
     isListening = on;
 
+    if (!on)
+        AirKaRestore();             // sweep with the normal settings again
     //RADIO_SetupAGC(settings.modulationType == MODULATION_AM, lockAGC);
     RADIO_SetupAGC(false, lockAGC);
 
@@ -2429,8 +2465,9 @@ static void ShowChannelName(uint32_t f)
     }
     else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0 && scanBandIndex < scanBandCount)
     {
-        if (AirDxOn())
-            snprintf(contextName, sizeof(contextName), "AIR DX");   // DX mode visible
+        if (activePreset == &presetAirband && (airDx || airKa))
+            snprintf(contextName, sizeof(contextName), "AIR%s%s",
+                     airDx ? " DX" : "", airKa ? " KA" : "");      // modes visible
         else
             snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
     }
@@ -2622,6 +2659,19 @@ static bool OnKeyDownCommon(uint8_t key) {
         ToggleModulation();
         return true;
     case KEY_6:
+        if (activePreset == &presetAirband)
+        {
+            // AIRBAND SCAN: 6 toggles NORM / KA-52M AM receive settings
+            airKa = !airKa;
+            if (isListening)
+            {
+                if (airKa) AirKaApply();
+                else { AirKaRestore(); RADIO_SetupAGC(false, lockAGC); }
+            }
+            redrawStatus = true;
+            redrawScreen = true;
+            return true;
+        }
         ToggleListeningBW();
         return true;
     case KEY_SIDE2:
