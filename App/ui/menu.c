@@ -99,6 +99,7 @@ const t_menu_item MenuList[] =
     {"BatCal",      MENU_BATCAL        },
     {"BatTyp",      MENU_BATTYP        },
     {"Reset",       MENU_RESET         },
+    {"CalRst",      MENU_CALRST        },
     {"RxHPF",       MENU_RXHPF         },
     {"",            0xff               }
 };
@@ -677,6 +678,9 @@ void UI_DisplayMenu(void)
         case MENU_RESET:
             strcpy(String, gSubMenu_RESET[gSubMenuSelection]);
             break;
+        case MENU_CALRST:
+            strcpy(String, gSubMenuSelection ? "YES" : "NO");
+            break;
 
         case MENU_F_LOCK: // allow everything
             strcpy(String, gSubMenu_F_LOCK[gSubMenuSelection]);
@@ -864,6 +868,7 @@ void UI_DisplayMenu(void)
         UI_PrintStringSmallBold("SCAN", menu_item_x1, menu_item_x2, 4);
 
     if ((m == MENU_RESET    ||
+         m == MENU_CALRST   ||
          m == MENU_MEM_CH   ||
          m == MENU_MEM_NAME ||
          m == MENU_DEL_CH) && gAskForConfirmation)
