@@ -519,7 +519,12 @@ static bool airDx = false;
 // from ~32/50 dB instead of 66/84), REG_7B = 0x8420, chip AGC on, and the
 // normal IF (REG_3D = 0x2AAB) instead of zero-IF. Applied for the listen
 // only; the sweep keeps its own settings. Kept until power off.
-static bool airKa = false;
+// Key 6 cycles: 0 NORM, 1 KA (V8 AGC, above), 2 KAF = the older KA-52M
+// source (github igimalek/FW-KA52M-K1-K5V3): its airband listen runs the
+// chip AGC OFF at fixed maximum gain (REG_13 0x03DF via the AM-fix path,
+// which the spectrum never services), its stock tables REG_14 0x0210,
+// REG_49 0x2AB2, REG_7B 0x73DC, and the normal IF REG_3D 0x2AAB.
+static uint8_t airKa = 0;
 static bool airKaApplied = false;
 static bool AirDxOn(void)
 {
@@ -528,6 +533,20 @@ static bool AirDxOn(void)
 
 static void AirKaApply(void)
 {
+    if (airKa == 2)
+    {
+        BK4819_WriteRegister(BK4819_REG_10, 0x0318);
+        BK4819_WriteRegister(BK4819_REG_11, 0x033A);
+        BK4819_WriteRegister(BK4819_REG_12, 0x03DB);
+        BK4819_WriteRegister(BK4819_REG_13, 0x03DF);
+        BK4819_WriteRegister(BK4819_REG_14, 0x0210);
+        BK4819_WriteRegister(BK4819_REG_49, 0x2AB2);
+        BK4819_WriteRegister(BK4819_REG_7B, 0x73DC);
+        BK4819_SetAGC(false);           // fixed gain, index 3 = REG_13 (max)
+        BK4819_WriteRegister(BK4819_REG_3D, 0x2AAB);
+        airKaApplied = true;
+        return;
+    }
     BK4819_WriteRegister(BK4819_REG_10, 0x007A);
     BK4819_WriteRegister(BK4819_REG_11, 0x027B);
     BK4819_WriteRegister(BK4819_REG_12, 0x037B);
@@ -2467,7 +2486,8 @@ static void ShowChannelName(uint32_t f)
     {
         if (activePreset == &presetAirband && (airDx || airKa))
             snprintf(contextName, sizeof(contextName), "AIR%s%s",
-                     airDx ? " DX" : "", airKa ? " KA" : "");      // modes visible
+                     airDx ? " DX" : "",
+                     airKa == 1 ? " KA" : airKa == 2 ? " KAF" : "");   // modes visible
         else
             snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
     }
@@ -2661,12 +2681,13 @@ static bool OnKeyDownCommon(uint8_t key) {
     case KEY_6:
         if (activePreset == &presetAirband)
         {
-            // AIRBAND SCAN: 6 toggles NORM / KA-52M AM receive settings
-            airKa = !airKa;
+            // AIRBAND SCAN: 6 cycles NORM > KA (V8 AGC) > KAF (fixed gain)
+            airKa = (uint8_t)((airKa + 1u) % 3u);
             if (isListening)
             {
+                AirKaRestore();
+                RADIO_SetupAGC(false, lockAGC);
                 if (airKa) AirKaApply();
-                else { AirKaRestore(); RADIO_SetupAGC(false, lockAGC); }
             }
             redrawStatus = true;
             redrawScreen = true;
