@@ -571,6 +571,46 @@ static const SpectrumPreset_t *requestedPreset = 0;
 
 static uint16_t scanChannel = 0;        // current MR channel during the sweep
 static uint16_t scanChannelFirst = 0;
+// MIL LIST: known military aviation frequencies (NL / NATO), AM. Compiled
+// from scannerforum.nl threads "Nederlandse Mil Air frequenties" (2019-2020,
+// incl. CRC "Bandbox"/QRA/GCI channels), "F35 komende weken in Gilze" and a
+// 2025 scannerluisteren.nl list: Leeuwarden, Volkel, Gilze-Rijen,
+// Eindhoven, De Kooy, NATO common, guard 243.000, VHF air-air 138-144 MHz.
+// ATIS and frequencies reported as no longer used are left out. 10 Hz units.
+static const uint32_t milList[] = {
+    12070000u, 12167500u, 12192500u, 12210000u, 12317500u, 12330000u,
+    12357500u, 12452500u, 12532500u, 12891667u, 12992500u, 13100000u,
+    13196667u, 13202500u, 13607500u, 13847500u, 13852500u, 13870000u,
+    13872500u, 13887500u, 13890000u, 13907500u, 13915000u, 13917500u,
+    13937500u, 13942500u, 14012500u, 14015000u, 14017500u, 14057500u,
+    14062500u, 14067500u, 14085000u, 14087500u, 14095000u, 14122500u,
+    14145000u, 14185000u, 14202500u, 14207500u, 14212500u, 14220000u,
+    14227500u, 14235000u, 14242500u, 14247500u, 14252500u, 14260000u,
+    14275000u, 14297500u, 14325000u, 14327500u, 14362500u, 14365000u,
+    23980000u, 24155000u, 24162500u, 24300000u, 24442500u, 24482500u,
+    24485000u, 24545000u, 24570000u, 24775000u, 25120000u, 25312500u,
+    25342500u, 25487500u, 25780000u, 25800000u, 26100000u, 26262500u,
+    26597500u, 26600000u, 27010000u, 27735000u, 27745000u, 27812500u,
+    28090000u, 28147500u, 28160000u, 29110000u, 29120000u, 29265000u,
+    29460000u, 29490000u, 29500000u, 29857500u, 29895000u, 31240000u,
+    31362500u, 31587500u, 31607500u, 31767500u, 33005000u, 33110000u,
+    33305000u, 33530000u, 33575000u, 33987500u, 34015000u, 34127500u,
+    34260000u, 34332500u, 34485000u, 35530000u, 35562500u, 35575000u,
+    35997500u, 36010000u, 36020000u, 36087500u, 36230000u, 36295000u,
+    36352500u, 36880000u, 37152500u, 37447500u, 37667500u, 37677500u,
+    37775000u, 37807500u, 37827500u, 37937500u, 37975000u, 37985000u,
+    38677500u, 38750000u, 38860000u, 38932500u, 39805000u, 39972500u
+};
+
+// List mode of the channel source: sweep a built-in frequency table instead
+// of the memory channels (MIL LIST). 0 = normal memory-channel scan.
+static const uint32_t *scanList = 0;
+static uint16_t        scanListN = 0;
+static uint32_t ChanFreq(uint16_t ch)
+{
+    if (scanList) return (ch < scanListN) ? scanList[ch] : scanList[0];
+    return SETTINGS_FetchChannelFrequency(ch);
+}
 static uint16_t scanChannelLast = 0;
 static uint32_t scanChannelFirstF = 0;
 static uint32_t scanChannelLastF = 0;
@@ -1025,6 +1065,7 @@ uint32_t GetFEnd()
 // layout RADIO_ConfigureChannel reads for the main screen.
 static ModulationMode_t FetchChannelModulation(uint16_t channel)
 {
+    if (scanList) return MODULATION_AM;       // MIL LIST: aviation AM
     uint8_t flags = 0;
     PY25Q16_ReadBuffer(ADRESS_CHANNELS + channel * 16 + 11, &flags, 1);
     uint8_t mod = flags >> 4;
@@ -1285,6 +1326,8 @@ void SPECTRUM_SetScanSource(uint8_t source)
 // direction, wrapping around. Falls back to the first channel.
 static uint16_t StepScanChannel(int8_t dir)
 {
+    if (scanList)
+        return (uint16_t)((scanChannel + scanListN + dir) % scanListN);
     uint16_t next = RADIO_FindNextChannel((uint16_t)(scanChannel + dir), dir, true,
                                           gEeprom.SCAN_LIST_DEFAULT);
     if (next == 0xFFFF)
@@ -1299,6 +1342,19 @@ static void LoadScanChannels()
     // which matches no channel in RADIO_CheckValidChannel — use ALL instead.
     if (gEeprom.SCAN_LIST_DEFAULT < 1 || gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST + 1)
         gEeprom.SCAN_LIST_DEFAULT = MR_CHANNELS_LIST + 1;
+
+    if (scanList)
+    {
+        scanChannelCount  = scanListN;
+        scanChannelFirst  = 0;
+        scanChannelLast   = (uint16_t)(scanListN - 1);
+        scanChannelFirstF = scanList[0];
+        scanChannelLastF  = scanList[scanListN - 1];
+        scanChannel = 0;
+        scanChannelPending = false;
+        memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+        return;
+    }
 
     const uint8_t list = gEeprom.SCAN_LIST_DEFAULT;
 
@@ -1389,12 +1445,14 @@ static void InitScanPosition()
     {
         scanInfo.scanStep = GetScanStep();
         scanInfo.measurementsCount = scanChannelCount;
-        if (scanChannelPending && RADIO_CheckValidChannel(scanChannel, true, gEeprom.SCAN_LIST_DEFAULT))
+        if (scanList)
+            scanChannel = (scanChannel < scanListN) ? scanChannel : 0;
+        else if (scanChannelPending && RADIO_CheckValidChannel(scanChannel, true, gEeprom.SCAN_LIST_DEFAULT))
             scanChannelPending = false;
         else
             scanChannel = scanChannelFirst;
         scanInfo.i = 0;
-        scanInfo.f = SETTINGS_FetchChannelFrequency(scanChannel);
+        scanInfo.f = ChanFreq(scanChannel);
         scanForward = true;
         scanReturnPending = scanInfo.measurementsCount > 1;
         return;
@@ -2384,7 +2442,10 @@ static void ShowChannelName(uint32_t f)
 
     if (scanSource == SCAN_SRC_CHANNELS)
     {
-        SETTINGS_FetchChannelName(contextName, scanChannel);
+        if (scanList)
+            sprintf(contextName, "MIL LIST");
+        else
+            SETTINGS_FetchChannelName(contextName, scanChannel);
         if (contextName[0] == 0)
             sprintf(contextName, "CH%u", (unsigned)scanChannel);
     }
@@ -2469,7 +2530,9 @@ static void DrawNums()
     {
         // Channel scan: show the active scan list and the position within
         // the sweep instead of a meaningless first..last frequency range.
-        if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
+        if (scanList)
+            sprintf(String, "MIL");
+        else if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
             sprintf(String, "SL ALL");
         else
             sprintf(String, "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
@@ -2683,7 +2746,7 @@ static void OnKeyDown(uint8_t key) {
         }
         // CHANNEL mode: the arrows pick the scan list (SL1..SL50, then ALL)
         // and the sweep restarts on it. KEY_1 remains the skip button.
-        if (scanSource == SCAN_SRC_CHANNELS)
+        if (scanSource == SCAN_SRC_CHANNELS && !scanList)
         {
             const uint8_t prev = gEeprom.SCAN_LIST_DEFAULT;
             uint8_t list = prev;
@@ -3161,7 +3224,7 @@ static void NextScanStep()
     if (scanSource == SCAN_SRC_CHANNELS)
     {
         scanChannel = StepScanChannel(scanForward ? 1 : -1);
-        scanInfo.f = SETTINGS_FetchChannelFrequency(scanChannel);
+        scanInfo.f = ChanFreq(scanChannel);
         if (scanForward) ++scanInfo.i;
         else --scanInfo.i;
         return;
@@ -4101,6 +4164,17 @@ void APP_RunAirbandSpectrum(void)
     requestedPreset = &presetAirband;
     APP_RunSpectrum();
     activePreset = 0;
+}
+
+// Quick Menu: the built-in MIL LIST (known military aviation frequencies).
+void APP_RunMilListSpectrum(void)
+{
+    scanList  = milList;
+    scanListN = (uint16_t)ARRAY_SIZE(milList);
+    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
+    APP_RunSpectrum();
+    scanList  = 0;
+    scanListN = 0;
 }
 
 // Quick Menu: military aviation UHF (AM) 225-380 MHz.

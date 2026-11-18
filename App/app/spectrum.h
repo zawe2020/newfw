@@ -193,6 +193,7 @@ void SPECTRUM_AddUserBlock(uint32_t f);
 void APP_RunPmrSpectrum(void);
 void APP_RunUhfSpectrum(void);
 void APP_RunMilSpectrum(void);
+void APP_RunMilListSpectrum(void);
 void SPECTRUM_SetScanSource(uint8_t source);
 void ClearSettings(void);
 

@@ -572,6 +572,8 @@ static bool CC_IsBlocked(uint32_t f)
 {
     // spectrum SIDE1 blocks (flash) + known internal spurs (120.000 MHz)
     if (SPECTRUM_IsPermanentlyBlocked(f)) return true;
+    // 421.000-421.999 MHz: only noise / interference here (user request)
+    if (f >= 42100000u && f < 42200000u) return true;
     for (uint8_t i = 0; i < ccBlockedCount; i++) {
         int32_t d = (int32_t)ccBlocked[i] - (int32_t)f;
         if (d < 0) d = -d;
