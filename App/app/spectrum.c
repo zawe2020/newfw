@@ -518,7 +518,8 @@ static bool AirDxOn(void)
 // 8.33 kHz channel the narrower filter lets less noise through (weak/far).
 static uint16_t ListenBWReg(void)
 {
-    return listenBWRegValues[AirDxOn() ? BK4819_FILTER_BW_NARROW : settings.listenBw];
+    return listenBWRegValues[settings.listenBw];   // (DX narrow filter removed:
+                                                    // it relied on the centring)
 }
 
 // Survey noise floor per display column (UHF/SATCOM): learned from the
@@ -1124,37 +1125,9 @@ static void TuneToPeak()
         }
     }
 
-    // Airband: the sweep raster is 25 kHz, but 2 of every 3 European 8.33 kHz
-    // channels sit 8.33 kHz off it (118.000 / .00833 / .01667 ...). Listening
-    // 8.33 kHz off-centre costs audio quality and lets adjacent noise in.
-    // Compare the raster point with +-8.33 kHz under the narrow filter
-    // (silent: the speaker opens on the first listen tick) and centre on the
-    // stronger one when it is clearly (>= 2 dB) better.
-    if (activePreset == &presetAirband)
-    {
-        static const int16_t offs833[] = {-833, 833};
-        BK4819_WriteRegister(0x43, listenBWRegValues[BK4819_FILTER_BW_NARROW]);
-        SetF(scanInfo.f);
-        SYSTEM_DelayMs(5);
-        uint32_t best = scanInfo.f;
-        const uint16_t centreR = GetRssi();
-        uint16_t bestR = centreR;
-        for (uint8_t k = 0; k < ARRAY_SIZE(offs833); k++)
-        {
-            const uint32_t fk = (uint32_t)((int32_t)scanInfo.f + offs833[k]);
-            if (IsBlacklistedFreq(fk)) continue;
-            SetF(fk);
-            SYSTEM_DelayMs(5);
-            const uint16_t r = GetRssi();
-            if (r > bestR) { bestR = r; best = fk; }
-        }
-        if (bestR >= centreR + 4)
-        {
-            scanInfo.f = best;
-            peak.f = best;
-        }
-        BK4819_WriteRegister(0x43, ListenBWReg());
-    }
+    // (V0.0.67-0.0.86 centred airband locks on +-8.33 kHz from single noisy
+    // reads with a 2 dB margin; that could park the lock next to the real
+    // channel and made the airband scan sound much worse - removed.)
 
     SetF(scanInfo.f);
 }
@@ -3739,7 +3712,7 @@ static void UpdateListening()
         // 12.5k mode. Flipping the mode every tick and reading the noise
         // meter right after made it report static -> the speaker stayed
         // muted and every lock was released. Measure on the listen filter.
-        if (IsSurveyPreset() || AirDxOn())
+        if (IsSurveyPreset())
             Measure();      // listen filter differs from the sweep's: no flip
         else
         {
