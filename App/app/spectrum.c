@@ -482,8 +482,13 @@ static bool IsSurveyPreset(void)
 // max number of glitch-counter polls before the RSSI read. S1 = 50 = the
 // proven wait every scan uses. Lower = faster sweep; too low and the chip is
 // read before it settles (empty spectrum, false locks). Kept until power off.
-static const uint8_t uhfGuard[] = {50, 35, 25, 18, 12};
-static uint8_t uhfSpeed = 0;   // S1 (proven); speed comes from the UHF sub-bands
+// Scan speed (key 7 cycles, every spectrum scan): the settle wait per sweep
+// step as the max number of glitch-counter polls before the RSSI read.
+// NORMAAL = 50 = the proven wait. Faster = shorter wait: quicker sweeps but
+// weak signals read lower (less sensitive). Kept until power off.
+static const uint8_t speedGuard[] = {50, 35, 25, 18, 12};
+static const char *const speedName[] = {"NORMAAL", "SNEL", "SNELLER", "SNELST", "ULTRA"};
+static uint8_t scanSpeed = 0;
 // survey diagnostics on screen: zooms / opens since the scan started
 static uint16_t statZooms = 0, statOpens = 0, statAudible = 0;
 static uint8_t  lastListenNoise = 0;    // REG_65 of the last listen tick
@@ -1152,8 +1157,8 @@ uint16_t GetBWRegValueForScan()
 uint16_t GetRssi()
 {
     // Wait for glitch to settle below threshold (not just < 255)
-    uint8_t guard = (IsSurveyPreset() && !zoomActive && !isListening && currentState == SPECTRUM)
-                        ? uhfGuard[uhfSpeed] : 50;
+    uint8_t guard = (!zoomActive && !isListening && currentState == SPECTRUM)
+                        ? speedGuard[scanSpeed] : 50;
     while (guard-- && (BK4819_ReadRegister(0x63) & 0xFF) >= 200)
     {
         SYSTICK_DelayUs(1);
@@ -2458,13 +2463,8 @@ static void ShowChannelName(uint32_t f)
                     (unsigned)((lastSweepMs % 1000) / 100));
         GUI_DisplaySmallest(t, 96, 1, true, true);
     }
-    if (IsSurveyPreset() && nameEnd <= 80)
-    {
-        char sp[4];
-        if (zoomActive) sprintf(sp, "ZM");
-        else            sprintf(sp, "S%u", (unsigned)(uhfSpeed + 1));
-        GUI_DisplaySmallest(sp, 82, 1, true, true);
-    }
+    if (zoomActive && nameEnd <= 80)
+        GUI_DisplaySmallest("ZM", 82, 1, true, true);
 
     ST7565_BlitStatusLine();
 }
@@ -2489,6 +2489,9 @@ static void DrawF(uint32_t f)
 
 static void DrawNums()
 {
+    // scan speed (key 7), small, top-left of the graph area
+    if (currentState == SPECTRUM)
+        GUI_DisplaySmallest(speedName[scanSpeed], 0, IsSurveyPreset() ? 16 : 9, false, true);
 
     if (currentState == SPECTRUM && scanSource == SCAN_SRC_CHANNELS)
     {
@@ -2679,15 +2682,15 @@ static void OnKeyDown(uint8_t key) {
         return;
     }
 
-    if (IsSurveyPreset() && (key == KEY_1 || key == KEY_7))
+    if (key == KEY_7)
     {
-        // UHF SCAN: 1 = faster, 7 = slower (safer); shown as S1..S5
-        if (key == KEY_1 && uhfSpeed + 1u < ARRAY_SIZE(uhfGuard)) uhfSpeed++;
-        if (key == KEY_7 && uhfSpeed > 0) uhfSpeed--;
+        // every scan: 7 cycles NORMAAL > SNEL > SNELLER > SNELST > ULTRA
+        scanSpeed = (uint8_t)((scanSpeed + 1u) % ARRAY_SIZE(speedGuard));
         ResetSurveyFloors();               // other speed = other reading scale
         lastSweepMs  = 0;
         newScanStart = true;
         redrawStatus = true;
+        redrawScreen = true;
         return;
     }
 
