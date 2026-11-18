@@ -90,7 +90,8 @@ enum
     MENU_MLONG,
     MENU_BATTYP,
     MENU_RXHPF,
-    MENU_RXNR
+    MENU_RXNR,
+    MENU_FMAFC
 };
 
 extern const uint8_t FIRST_HIDDEN_MENU_ITEM;

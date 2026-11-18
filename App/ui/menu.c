@@ -58,6 +58,7 @@ const t_menu_item MenuList[] =
     {"Scramb",      MENU_SCR           },
     {"Compnd",      MENU_COMPAND       },
     {"RxNR",        MENU_RXNR          },
+    {"FmAFC",       MENU_FMAFC         },
     {"Roger",       MENU_ROGER         },
     {"STE",         MENU_STE           },
     {"RP STE",      MENU_RP_STE        },
@@ -531,6 +532,7 @@ void UI_DisplayMenu(void)
         case MENU_STE:
         case MENU_D_ST:
         case MENU_RXHPF:
+        case MENU_FMAFC:
 #ifdef ENABLE_FEAT_F4HWN
         #ifdef ENABLE_FEAT_F4HWN_RX_TX_TIMER //calypso
         case MENU_SET_TMR:

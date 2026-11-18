@@ -856,7 +856,17 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     
     BK4819_SetRegValue(afDacGainRegSpec, 0xF);
     BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_AM ? 0 : 0x2AAB);
-    BK4819_SetRegValue(afcDisableRegSpec, modulation != MODULATION_USB && !gSetting_satcom_afc); // KA52M satcom recipe (V5.5 changelog: BW32 + AFC for +-10kHz Doppler) forces AFC on inside satcom scan
+    // AFC: USB on (as before); FM on when the FmAFC menu says so (KA-52M V8
+    // enables FM AFC with range 2: off-frequency handhelds are pulled in and
+    // sound cleaner); AM off; the SATCOM scan forces it on (Doppler).
+    {
+        const bool afcOn = (modulation == MODULATION_USB) || gSetting_satcom_afc ||
+                           (modulation == MODULATION_FM && gSetting_fm_afc);
+        BK4819_SetRegValue(afcDisableRegSpec, !afcOn);
+        if (modulation == MODULATION_FM && gSetting_fm_afc)
+            BK4819_WriteRegister(BK4819_REG_73,
+                (BK4819_ReadRegister(BK4819_REG_73) & ~(0b111u << 11)) | (2u << 11));
+    }
 
     RADIO_ApplyRxAudioFilters(modulation);
 
