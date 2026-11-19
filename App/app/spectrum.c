@@ -923,15 +923,25 @@ static uint8_t DBm2S(int dbm)
     return i;
 }
 
-// The spectrum's dBm scale (capture gate, graph scale, readouts) used the
-// correction of the VFO's band (gRxVfo->Band) instead of anything related to
-// the scan: the same setting meant a gate up to 19 dB apart (airband -25 vs
-// UHF -6 dB by default) depending on where the VFO happened to be tuned. It
-// now always uses one reference, the 400-470 MHz band - the scale all scans
-// were tuned on with the VFO on UHF/PMR. The airband has its own setting.
+// The spectrum's dBm scale (capture gate, graph scale, readouts) uses the
+// dBm correction of the band being SCANNED - the same per-band calibration
+// the main screen's S-meter uses. Up to V0.0.93 it used the VFO's band
+// (gRxVfo->Band), so a setting meant a gate up to 19 dB apart (airband -25
+// vs UHF -6 dB by default) depending on where the VFO happened to be.
+// V0.0.94 fixed it to the 400-470 MHz correction, which made the airband
+// scan 19 dB more sensitive (and noisy) for anyone whose VFO had been on the
+// airband: "-88" no longer meant what it did. Per scanned band, an airband
+// value means the same as before with the VFO on the airband.
+uint32_t GetFStart();
+uint32_t GetFEnd();
 static int SpecCorr(void)
 {
-    return dBmCorrTable[BAND6_400MHz];
+    uint32_t f;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        f = peak.f ? peak.f : scanInfo.f;   // mixed lists: the channel's band
+    else
+        f = GetFStart() / 2u + GetFEnd() / 2u;   // centre of the sweep
+    return dBmCorrTable[FREQUENCY_GetBand(f)];
 }
 
 static int Rssi2DBm(uint16_t rssi)
@@ -4482,6 +4492,10 @@ void APP_RunSpectrum()
     newScanStart = true;
     scanStartFromLeft = true;
 
+    // The speaker flag survives between scans; if the main screen opened the
+    // audio path meanwhile, ToggleAudio(false) below would skip the GPIO
+    // ("already off") and the sweep would be heard. Force the real switch.
+    audioState = true;
     ToggleRX(true), ToggleRX(false); // hack to prevent noise when squelch off
     SetModulationSpec(settings.modulationType =
         activePreset ? (ModulationMode_t)activePreset->modulation : gTxVfo->Modulation);
@@ -4492,6 +4506,11 @@ void APP_RunSpectrum()
 #else
     BK4819_SetFilterBandwidth(settings.listenBw = BK4819_FILTER_BW_WIDE, false);
 #endif
+    // ... and sweep on the scan filter from the very first step: it used to
+    // stay on the listen filter set above (REG_43 0x3028, weak-signal 4 kHz)
+    // until the first lock and release, so the first sweeps read the band
+    // differently (floor, gate) from every later one.
+    BK4819_WriteRegister(BK4819_REG_43, GetBWRegValueForScan());
 
     // Reset dynamic spectrum state on every entry.
     // Persisted settings are step/count/listenBW only; trigger and dB window

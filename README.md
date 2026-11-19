@@ -17,8 +17,10 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   - key 6 = listen setting NORM (chip AGC) > KA (KA-52M V8 AGC tables) >
     KAF (fixed max gain) > AMF (the software AM gain servo);
   - civil airband locks are centred on their 8.33 kHz channel;
-  - the airband has its own minimum dBm (shown as `A-115`), and the
-    spectrum's dBm scale no longer depends on the band the VFO is on.
+  - the airband has its own minimum dBm (shown as `A-115`); the spectrum's
+    dBm scale uses the calibration of the band being scanned (as the main
+    S-meter does), not that of the band the VFO happens to be on;
+  - spectrum settings are saved ~1 s after a change.
 - **AM**: the main screen uses the software AM gain servo (`ENABLE_AM_FIX`,
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
   servo during airband locks.
