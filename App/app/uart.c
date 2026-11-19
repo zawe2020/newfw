@@ -348,11 +348,16 @@ static void CMD_051B(uint32_t Port, const uint8_t *pBuffer)
         gFmRadioCountdown_500ms = fm_radio_countdown_500ms;
     #endif
 
+    // The reply holds at most 128 data bytes (the stack buffer below); a
+    // larger request used to overrun it (Size is a uint8_t, up to 255).
+    const uint8_t Size = (pCmd->Size > sizeof(Reply.Data.Data))
+                             ? (uint8_t)sizeof(Reply.Data.Data) : pCmd->Size;
+
     memset(&Reply, 0, sizeof(Reply));
     Reply.Header.ID   = 0x051C;
-    Reply.Header.Size = pCmd->Size + 6;
+    Reply.Header.Size = Size + 6;
     Reply.Data.Offset = pCmd->Offset;
-    Reply.Data.Size   = pCmd->Size;
+    Reply.Data.Size   = Size;
 
     if (bHasCustomAesKey)
         bLocked = gIsLocked;
@@ -370,10 +375,10 @@ static void CMD_051B(uint32_t Port, const uint8_t *pBuffer)
             addr += (LOGO_FLASH_START - LOGO_EEPROM_START);
         }
 
-        PY25Q16_ReadBuffer(addr, Reply.Data.Data, pCmd->Size);
+        PY25Q16_ReadBuffer(addr, Reply.Data.Data, Size);
     }
     
-    SendReply(Port, &Reply, pCmd->Size + 10);
+    SendReply(Port, &Reply, Size + 10);
 }
 
 // write eeprom
@@ -423,7 +428,11 @@ static void CMD_051D(uint32_t Port, const uint8_t *pBuffer)
     if (!bIsLocked)
     {
         unsigned int i;
-        for (i = 0; i < (pCmd->Size / 8); i++)
+        // Never read past the 256-byte command buffer (Size up to 255).
+        const unsigned int maxData = sizeof(((UART_Command_t *)0)->Buffer) -
+                                     sizeof(CMD_051D_t);
+        const unsigned int Size = (pCmd->Size > maxData) ? maxData : pCmd->Size;
+        for (i = 0; i < (Size / 8); i++)
         {
             uint32_t Offset = pCmd->Offset + (i * 8U);
 
