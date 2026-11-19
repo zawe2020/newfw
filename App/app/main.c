@@ -521,7 +521,7 @@ static void MAIN_Key_EXIT(bool bKeyPressed, bool bKeyHeld)
 char    gScreenLightBanner[16] = "";
 uint8_t gScreenLightBannerTicks = 0;
 
-#define QUICK_MENU_ITEMS   16
+#define QUICK_MENU_ITEMS   17
 #define QUICK_MENU_VISIBLE 6
 
 // Returns true when the user picked ADVANCED: the caller then opens the real
@@ -534,6 +534,7 @@ static bool MAIN_QuickMenu(void)
         "CIV LIST",
         "MIL AIR SCAN",
         "MIL LIST",
+        "CIV+MIL LIST",
         "PMR446 SCAN",
         "UHF SCAN",
         "CHANNEL SCAN",
@@ -632,16 +633,19 @@ static bool MAIN_QuickMenu(void)
             APP_RunMilListSpectrum();
             break;
         case 4:
-            APP_RunPmrSpectrum();
+            APP_RunCivMilListSpectrum();
             break;
         case 5:
+            APP_RunPmrSpectrum();
+            break;
+        case 6:
             APP_RunUhfSpectrum();
             break;
         default:
             break;
     }
-    if (sel >= 6)
-        sel = (uint8_t)(sel - 6);
+    if (sel >= 7)
+        sel = (uint8_t)(sel - 7);
     else
         goto quick_done;
 

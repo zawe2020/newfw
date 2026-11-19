@@ -403,9 +403,9 @@ static bool graphWarmup = false; // hide the graph until the first sweep settles
 // Per-position noise bins for the channel sweep (position = i & 127): each
 // channel is gated against its OWN noise instead of the average of the whole
 // list, so empty/static channels stop opening 24/7 at a low D.
-// One slot per entry of the built-in lists (MIL LIST 230, CIV LIST 163), so
+// One slot per entry of the built-in lists (CIV+MIL 387, MIL 230, CIV 163), so
 // no two entries (e.g. VHF 120 MHz and UHF 398 MHz noise) share a bin.
-#define CHAN_FLOOR_SLOTS 232
+#define CHAN_FLOOR_SLOTS 388
 static uint16_t chanFloorSlots[CHAN_FLOOR_SLOTS];
 
 enum
@@ -563,6 +563,7 @@ static bool airKaApplied = false;
 static uint32_t amfLastTick = 0;
 static bool AviationScan(void);           // defined with the MIL LIST table
 static bool CivListActive(void);          // CIV LIST running (same place)
+static bool CivMilActive(void);           // CIV+MIL LIST running
 static bool AirDxOn(void)
 {
     return airDx && AviationScan();
@@ -651,7 +652,8 @@ static void AirModeTag(char *buf, size_t len)
 {
     static const char *const modeName[AIR_MODES] = {"", " KA", " KAF", " AMF"};
     snprintf(buf, len, "%s%s%s",
-             activePreset == &presetAirband ? "AIR" : CivListActive() ? "CIV" : "MIL",
+             activePreset == &presetAirband ? "AIR" : CivListActive() ? "CIV" :
+             CivMilActive() ? "C+M" : "MIL",
              airDx ? " DX" : "", modeName[airKa % AIR_MODES]);
 }
 
@@ -708,130 +710,666 @@ static const SpectrumPreset_t *requestedPreset = 0;
 
 static uint16_t scanChannel = 0;        // current MR channel during the sweep
 static uint16_t scanChannelFirst = 0;
-// MIL LIST: known military aviation frequencies (NL / NATO). Compiled from
+// Built-in frequency lists (quick menu MIL / CIV / CIV+MIL / SAT LIST), swept
+// as a channel scan. Every entry carries a name: the bottom row shows the
+// name of the last channel a lock was heard on. 10 Hz units.
+typedef struct
+{
+    uint32_t    f;
+    const char *n;
+} ListEntry_t;
+
+// MIL LIST: military aviation frequencies (NL / NATO). Compiled from
 // scannerforum.nl threads "Nederlandse Mil Air frequenties" (2019-2020,
 // incl. CRC "Bandbox"/QRA/GCI channels), "F35 komende weken in Gilze", a
 // 2025 scannerluisteren.nl list and discriminator.nl
 // "Luchtvaartfrequenties" (04-09-2023: its military section, the UHF of the
 // civil fields / FIC / Maastricht Mil, and the DHC helicopter low-VHF
-// 31-58 MHz tactical channels, which are FM). AM above 108 MHz. 10 Hz units.
-static const uint32_t milList[] = {
-    3137500u, 4027500u, 4065000u, 4112500u, 4625000u, 4895000u,
-    5080000u, 5715000u, 5855000u, 11857500u, 11937500u, 12012500u,
-    12042500u, 12070000u, 12082500u, 12167500u, 12172500u, 12192500u,
-    12210000u, 12317500u, 12330000u, 12357500u, 12422500u, 12452500u,
-    12512500u, 12532500u, 12592500u, 12602500u, 12835000u, 12891667u,
-    12899166u, 12992500u, 13100000u, 13140000u, 13150000u, 13180000u,
-    13187500u, 13191666u, 13196667u, 13202500u, 13235000u, 13252500u,
-    13300833u, 13607500u, 13807500u, 13847500u, 13852500u, 13857500u,
-    13870000u, 13872500u, 13887500u, 13890000u, 13907500u, 13915000u,
-    13917500u, 13937500u, 13940000u, 13942500u, 13950000u, 14012500u,
-    14015000u, 14017500u, 14057500u, 14062500u, 14067500u, 14077500u,
-    14085000u, 14087500u, 14095000u, 14122500u, 14145000u, 14167500u,
-    14185000u, 14202500u, 14207500u, 14212500u, 14220000u, 14227500u,
-    14235000u, 14242500u, 14247500u, 14252500u, 14257500u, 14260000u,
-    14270000u, 14275000u, 14297500u, 14325000u, 14327500u, 14362500u,
-    14365000u, 23972500u, 23980000u, 24155000u, 24160000u, 24162500u,
-    24300000u, 24442500u, 24475000u, 24482500u, 24485000u, 24527500u,
-    24545000u, 24565000u, 24570000u, 24775000u, 24780000u, 25120000u,
-    25302500u, 25312500u, 25340000u, 25342500u, 25487500u, 25560000u,
-    25630000u, 25780000u, 25800000u, 25925000u, 25947500u, 26100000u,
-    26262500u, 26597500u, 26600000u, 27010000u, 27017500u, 27672500u,
-    27735000u, 27745000u, 27812500u, 28090000u, 28147500u, 28160000u,
-    28235000u, 28307500u, 28447500u, 28505000u, 29110000u, 29120000u,
-    29165000u, 29195000u, 29265000u, 29277500u, 29372500u, 29460000u,
-    29490000u, 29500000u, 29857500u, 29895000u, 30120000u, 30717500u,
-    31237500u, 31240000u, 31362500u, 31460000u, 31505000u, 31582500u,
-    31587500u, 31607500u, 31767500u, 33005000u, 33110000u, 33305000u,
-    33530000u, 33575000u, 33632500u, 33635000u, 33847500u, 33887500u,
-    33900000u, 33970000u, 33987500u, 33992500u, 34015000u, 34085000u,
-    34127500u, 34160000u, 34220000u, 34260000u, 34265000u, 34325000u,
-    34332500u, 34485000u, 35530000u, 35562500u, 35575000u, 35687500u,
-    35747500u, 35910000u, 35945000u, 35997500u, 36010000u, 36020000u,
-    36047500u, 36087500u, 36230000u, 36252500u, 36287500u, 36295000u,
-    36320000u, 36352500u, 36880000u, 36962500u, 37030000u, 37065000u,
-    37152500u, 37215000u, 37447500u, 37452500u, 37667500u, 37677500u,
-    37775000u, 37792500u, 37807500u, 37827500u, 37937500u, 37975000u,
-    37985000u, 38677500u, 38702500u, 38750000u, 38760000u, 38852500u,
-    38860000u, 38932500u, 39757500u, 39802500u, 39805000u, 39972500u,
-    39975000u, 39980000u,
+// 31-58 MHz tactical channels, which are FM). Names from that document;
+// entries only in the forum lists carry a generic name ("Mil UHF").
+// CIV LIST: civil aviation 118-137 MHz in NL from the same document
+// (Schiphol, Amsterdam ACC / FIC, regional airports, small fields,
+// company / handling / de-icing, general, Maastricht UAC); ACARS / VDL left
+// out. SAT LIST: UHF SATCOM 25 kHz downlinks 243-270 MHz reported active by
+// UR4UNR "SATCOM FREQUENCY" (June 2026), named by satellite; FM with AFC.
+// CIV+MIL: both, sorted, military entries that duplicate a civil one
+// (within 1 kHz) dropped.
+static const ListEntry_t milList[] = {
+    {3137500u, "Gilze Ops Ctrl Center (Prim)"},
+    {4027500u, "Gilze 301 Sqn Tactical"},
+    {4065000u, "Gilze 300 Sqn Tactical"},
+    {4112500u, "Gilze Ops Ctrl Center (Sec)"},
+    {4625000u, "Gilze 298 Sqn Ops"},
+    {4895000u, "Gilze 301 Sqn Tactical"},
+    {5080000u, "Gilze 298 Sqn Tactical"},
+    {5715000u, "Gilze 300 Sqn Ops"},
+    {5855000u, "Gilze 301 Sqn Ops"},
+    {11857500u, "CAPP RAPCON North (Backup)"},
+    {11937500u, "Cornfield Range"},
+    {12012500u, "De Kooy Tower"},
+    {12042500u, "Woensdrecht Tower"},
+    {12070000u, "Leeuwarden Tower"},
+    {12082500u, "Lelystad App (Sec)"},
+    {12167500u, "Leeuwarden Ground"},
+    {12172500u, "De Kooy Ground"},
+    {12192500u, "K-apron Schiphol-East (general a"},
+    {12210000u, "Woensdr NATO Tower"},
+    {12317500u, "EHV RAPCON South"},
+    {12330000u, "De Kooy Final"},
+    {12357500u, "Gilze Arrival / RAPCON West"},
+    {12422500u, "De Kooy Arrival"},
+    {12452500u, "Eindhoven Arrival"},
+    {12512500u, "Woensdr 131 EMVO Sqn A/A"},
+    {12532500u, "Gilze-Rijen Tower"},
+    {12592500u, "DutchMil Radar Lower 2"},
+    {12602500u, "Eindhoven Info (ATIS)"},
+    {12835000u, "DutchMil Radar Lower 1"},
+    {12891667u, "Mil VHF"},
+    {12899166u, "Gilze Monitor"},
+    {12992500u, "Deelen Tower"},
+    {13100000u, "Eindhoven Tower"},
+    {13140000u, "Eelde Noord Nederlandse Aeroclub"},
+    {13150000u, "A'dam Heliport/Heliport Ops"},
+    {13180000u, "SPL Menzies Aviation Handling"},
+    {13187500u, "SPL Jet Support Ops"},
+    {13191666u, "EHV 334/336 Sqn Ops \"Whitehorse\""},
+    {13196667u, "Mil VHF"},
+    {13202500u, "Leeuwarden Arrival"},
+    {13235000u, "DutchMil Flight Info"},
+    {13252500u, "Eindhoven Arrival (VFR traffic c"},
+    {13300833u, "De Kooy Info (ATIS)"},
+    {13607500u, "Volkel Tower"},
+    {13807500u, "Cornfield Range"},
+    {13847500u, "Gilze 298 Sqn A/A"},
+    {13852500u, "Volkel 312/313 Sqn A/A QRA"},
+    {13857500u, "MUAC (GAT SpecOps North 1)"},
+    {13870000u, "Volkel 312/313 Sqn A/A \"Metal\" /"},
+    {13872500u, "Gilze 298 Sqn MAOT"},
+    {13887500u, "Gilze 298 Sqn MAOT"},
+    {13890000u, "LWD 322 Sqn A/A \"Lightning\""},
+    {13907500u, "Volkel 312/313 Sqn A/A \"Hammer\" "},
+    {13915000u, "Gilze 301 Sqn A/A"},
+    {13917500u, "LWD 322 Sqn A/A \"Killer\""},
+    {13937500u, "Gilze 300 Sqn A/A"},
+    {13940000u, "Woensdr 131 EMVO Sqn A/A"},
+    {13942500u, "Mil A/A VHF"},
+    {13950000u, "Gilze DHC (Air-Ground / Inflight"},
+    {14012500u, "LWD 322 Sqn A/A QRA"},
+    {14015000u, "Gilze 298 Sqn MAOT Fire Bucket O"},
+    {14017500u, "Volkel Wing Ops \"Colby\""},
+    {14057500u, "LWD 322 Sqn A/A \"Blade\""},
+    {14062500u, "Mil A/A VHF"},
+    {14067500u, "Volkel 312/313 Sqn A/A \"Burst\" /"},
+    {14077500u, "LWD Wing Ops"},
+    {14085000u, "Gilze 298 Sqn A/A"},
+    {14087500u, "Mil A/A VHF"},
+    {14095000u, "LWD 322 Sqn A/A \"Saw\"/ \"Slammer\""},
+    {14122500u, "Mil A/A VHF"},
+    {14145000u, "LWD 322 Sqn A/A \"Polly\""},
+    {14167500u, "LWD 322 Sqn A/A \"Pain\""},
+    {14185000u, "LWD 322 Sqn F-35 A/A \"Bolt\" / \"S"},
+    {14202500u, "Mil A/A VHF"},
+    {14207500u, "Volkel 312/313 Sqn A/A \"Bonzo\""},
+    {14212500u, "Volkel 312/313 Sqn A/A \"Fist\" / "},
+    {14220000u, "LWD 322 Sqn A/A \"Cobra\""},
+    {14227500u, "Volkel 312/313 Sqn A/A \"King\" / "},
+    {14235000u, "Gilze 301 Sqn A/A"},
+    {14242500u, "Volkel 312/313 Sqn A/A \"Bulldog\""},
+    {14247500u, "Volkel 312/313 Sqn A/A \"Tiger\""},
+    {14252500u, "LWD 322 Sqn A/A \"Jedi\" / \"Dawg\""},
+    {14257500u, "LWD 322 Sqn A/A \"Jedi\""},
+    {14260000u, "Mil A/A VHF"},
+    {14270000u, "Woensdr 131 EMVO Sqn A/A"},
+    {14275000u, "Mil A/A VHF"},
+    {14297500u, "Volkel 312/313 Sqn A/A \"Sting\" /"},
+    {14325000u, "Gilze 301 Sqn A/A"},
+    {14327500u, "Volkel 312/313 Sqn A/A \"Bullet\" "},
+    {14362500u, "Gilze 300 Sqn A/A"},
+    {14365000u, "Mil A/A VHF"},
+    {23972500u, "LWD 322 Sqn A/A"},
+    {23980000u, "Mil UHF"},
+    {24155000u, "Eindhoven Tower"},
+    {24160000u, "Politie"},
+    {24162500u, "LWD 322 Sqn A/A"},
+    {24300000u, "Int UHF Emergency"},
+    {24442500u, "Mil UHF"},
+    {24475000u, "MUAC Mil AAR Monitor"},
+    {24482500u, "Bandbox QRA (Sec)"},
+    {24485000u, "Mil UHF"},
+    {24527500u, "LWD 322 Sqn A/A"},
+    {24545000u, "Bandbox LWD/VKL ch 25"},
+    {24565000u, "LWD 322 Sqn A/A"},
+    {24570000u, "Bandbox LWD/VKL ch 20"},
+    {24775000u, "Volkel Inflight Report"},
+    {24780000u, "MUAC (GAT SpecOps West 1)"},
+    {25120000u, "EHV Multinational Multi Role Tan"},
+    {25302500u, "LWD 322 Sqn A/A"},
+    {25312500u, "Bandbox LWD/VKL ch 26"},
+    {25340000u, "LWD 322 Sqn A/A"},
+    {25342500u, "Bandbox LWD/VKL ch 18"},
+    {25487500u, "Gilze 299 Sqn Ops"},
+    {25560000u, "MUAC (GAT SpecOps North 2)"},
+    {25630000u, "EHV 336 Sqn Tactical"},
+    {25780000u, "LWD Discrete Emergency"},
+    {25800000u, "Bandbox LWD/VKL ch 21"},
+    {25925000u, "DutchMil Radar Lower 1"},
+    {25947500u, "FIC A'dam Info (N 53N)"},
+    {26100000u, "Mil UHF"},
+    {26262500u, "Bandbox QRA (Prim)"},
+    {26597500u, "Eindhoven Arrival"},
+    {26600000u, "Gilze 298 Sqn A/A"},
+    {27010000u, "CAPP Mon TMA-G"},
+    {27017500u, "Gilze 298 Sqn A/A"},
+    {27672500u, "ACC Radar East / Northeast"},
+    {27735000u, "Gilze-Rijen Tower"},
+    {27745000u, "Bandbox LWD/VKL ch 29"},
+    {27812500u, "Gilze-Rijen Ground"},
+    {28090000u, "Gilze 300 Sqn A/A"},
+    {28147500u, "Gilze RAPCON West"},
+    {28160000u, "Gilze 300 Sqn Ops"},
+    {28235000u, "Eelde App"},
+    {28307500u, "Bandbox ?"},
+    {28447500u, "LWD RAPCON North"},
+    {28505000u, "CAPP RAPCON South (Backup)"},
+    {29110000u, "Volkel Tower"},
+    {29120000u, "Volkel Arrival"},
+    {29165000u, "Cornfield Range (Prim)"},
+    {29195000u, "CAPP Mon TMA-A"},
+    {29265000u, "Mil UHF"},
+    {29277500u, "MUAC Jever en Jever High"},
+    {29372500u, "LWD 322 Sqn A/A"},
+    {29460000u, "Bandbox ?"},
+    {29490000u, "Mil UHF"},
+    {29500000u, "Mil UHF"},
+    {29857500u, "EHV 334/336 Sqn Ops \"Whitehorse\""},
+    {29895000u, "Bandbox LWD/VKL ch 24"},
+    {30120000u, "De Kooy Wing Ops \"Homeplate'"},
+    {30717500u, "Woensdr 131 EMVO PC-7 Demo Team"},
+    {31237500u, "SPL General UHF frequency"},
+    {31240000u, "Deelen Tower"},
+    {31362500u, "Gilze 300 Sqn Tactical"},
+    {31460000u, "MUAC (GAT SpecOps South)"},
+    {31505000u, "MUAC Mil (Tanker Control)"},
+    {31582500u, "Rotterdam App"},
+    {31587500u, "Bandbox Contactfrequency + LWD/V"},
+    {31607500u, "Bandbox LWD/VKL ch 23"},
+    {31767500u, "Mil UHF"},
+    {33005000u, "Mil UHF"},
+    {33110000u, "Mil UHF"},
+    {33305000u, "Mil UHF"},
+    {33530000u, "Mil UHF"},
+    {33575000u, "Eindhoven Ground"},
+    {33632500u, "DutchMil Radar Lower 2"},
+    {33635000u, "MUAC (KOKSY High/Low en NICKY Hi"},
+    {33847500u, "Volkel 312 Sqn Ops \"Tiger\""},
+    {33887500u, "MUAC (LUX High/Low en OLNO High/"},
+    {33900000u, "Woensdrecht Tower"},
+    {33970000u, "Leeuwarden Arrival"},
+    {33987500u, "Gilze 301 Sqn A/A"},
+    {33992500u, "MUAC (GAT SpecOps East)"},
+    {34015000u, "Mil UHF"},
+    {34085000u, "Beek App"},
+    {34127500u, "Mil UHF"},
+    {34160000u, "DutchMil Flight Info"},
+    {34220000u, "DutchMil Backup"},
+    {34260000u, "Gilze 301 Sqn Tactical"},
+    {34265000u, "MUAC Ruhr/Ruhr High"},
+    {34325000u, "LWD 322 Sqn A/A"},
+    {34332500u, "Gilze 298 Sqn Ops"},
+    {34485000u, "Leeuwarden Tower"},
+    {35530000u, "Bandbox ?"},
+    {35562500u, "Bandbox LWD/VKL ch 22"},
+    {35575000u, "Gilze 301 Sqn Ops"},
+    {35687500u, "Woensdrecht Ground"},
+    {35747500u, "CAPP Mon TMA-D (Gilze-Rijen)"},
+    {35910000u, "De Kooy Final"},
+    {35945000u, "MUAC Delta/Delta Middle/Delta Hi"},
+    {35997500u, "Gilze Arrival"},
+    {36010000u, "Mil UHF"},
+    {36020000u, "Gilze 301 Sqn A/A"},
+    {36047500u, "DutchMil Radar Upper"},
+    {36087500u, "Mil UHF"},
+    {36230000u, "Woensdr NATO App"},
+    {36252500u, "Leeuwarden Ground"},
+    {36287500u, "SPL Tower UHF"},
+    {36295000u, "Volkel 312 Sqn Inflight"},
+    {36320000u, "LWD Wing Ops \"Greenhouse\""},
+    {36352500u, "Volkel 313 Sqn Inflight"},
+    {36880000u, "Bandbox ?"},
+    {36962500u, "FIC A'dam Info (S 53N)"},
+    {37030000u, "Cornfield Range (Sec)"},
+    {37065000u, "Woensdrecht Arrival"},
+    {37152500u, "Mil UHF"},
+    {37215000u, "De Kooy Arrival"},
+    {37447500u, "Gilze 298 Sqn A/A"},
+    {37452500u, "Politie"},
+    {37667500u, "Mil UHF"},
+    {37677500u, "Bandbox ?"},
+    {37775000u, "Mil UHF"},
+    {37792500u, "CAPP Mon TMA-D (Volkel)"},
+    {37807500u, "Gilze 298 Sqn Tactical"},
+    {37827500u, "Gilze Wing Ops"},
+    {37937500u, "LWD 322 Sqn A/A"},
+    {37975000u, "De Kooy Tower"},
+    {37985000u, "Gilze 300 Sqn A/A"},
+    {38677500u, "Volkel Ground"},
+    {38702500u, "LWD 322 Sqn \"Polly\" Ops"},
+    {38750000u, "Gilze 301 Sqn A/A"},
+    {38760000u, "ACC Radar South / West / Northwe"},
+    {38852500u, "EHV RAPCON South"},
+    {38860000u, "Volkel Wing Ops"},
+    {38932500u, "Mil UHF"},
+    {39757500u, "Woensdr 131 EMVO Ops"},
+    {39802500u, "MUAC (GAT SpecOps West 1)"},
+    {39805000u, "Bandbox LWD/VKL ch 16"},
+    {39972500u, "Deelen RAPCON West"},
+    {39975000u, "MUAC (GAT SpecOps North 1)"},
+    {39980000u, "MUAC Mil AAR Monitor"},
 };
 
-// CIV LIST: civil aviation 118-137 MHz in NL from discriminator.nl
-// "Luchtvaartfrequenties" (04-09-2023): Schiphol, Amsterdam ACC / FIC, the
-// regional airports, small fields, company / handling / de-icing, general
-// (gliders, balloons, air-air, SAR, police) and Maastricht UAC. ACARS / VDL
-// data channels left out (blocked anyway). AM, 10 Hz units.
-static const uint32_t civList[] = {
-    11807500u, 11810000u, 11814166u, 11820000u, 11827500u, 11832500u,
-    11835000u, 11840000u, 11870000u, 11880000u, 11895000u, 11905000u,
-    11917500u, 11922500u, 11925000u, 11930000u, 11947500u, 11965000u,
-    11970000u, 11995000u, 12020000u, 12030000u, 12055000u, 12065000u,
-    12072500u, 12082500u, 12085833u, 12087500u, 12100000u, 12120000u,
-    12130000u, 12150000u, 12154166u, 12155833u, 12159166u, 12160000u,
-    12160833u, 12165000u, 12170000u, 12171666u, 12174166u, 12175000u,
-    12177500u, 12180000u, 12182500u, 12187500u, 12190000u, 12192500u,
-    12195000u, 12197500u, 12215000u, 12217500u, 12218333u, 12220000u,
-    12225000u, 12235000u, 12247500u, 12250000u, 12280000u, 12281666u,
-    12283333u, 12295000u, 12299166u, 12310000u, 12335000u, 12337500u,
-    12340000u, 12342500u, 12345000u, 12347500u, 12350000u, 12355000u,
-    12367500u, 12370000u, 12382500u, 12385000u, 12397500u, 12430000u,
-    12443333u, 12457500u, 12487500u, 12517500u, 12530000u, 12552500u,
-    12575000u, 12597500u, 12620000u, 12667500u, 12676666u, 12680000u,
-    12735000u, 12777500u, 12800000u, 12850000u, 12856666u, 12857500u,
-    12880833u, 12973333u, 12997500u, 13002500u, 13012500u, 13015000u,
-    13030000u, 13042500u, 13047500u, 13065000u, 13085000u, 13095000u,
-    13102500u, 13107500u, 13115000u, 13135000u, 13137500u, 13140000u,
-    13140833u, 13141666u, 13142500u, 13143333u, 13147500u, 13150000u,
-    13155833u, 13156666u, 13157500u, 13159166u, 13160000u, 13162500u,
-    13165000u, 13166666u, 13168333u, 13170000u, 13175000u, 13177500u,
-    13180000u, 13185000u, 13187500u, 13190000u, 13192500u, 13194166u,
-    13195833u, 13197500u, 13208333u, 13220000u, 13231666u, 13275000u,
-    13277500u, 13285000u, 13297500u, 13321666u, 13335000u, 13355000u,
-    13395000u, 13407500u, 13437500u, 13452500u, 13470833u, 13487500u,
-    13510833u, 13517500u, 13550833u, 13595833u, 13597500u, 13625000u,
-    13646666u,
+static const ListEntry_t civList[] = {
+    {11807500u, "SPL App/Dep (Sec)"},
+    {11810000u, "SPL Tower RWY 18C/36C"},
+    {11814166u, "Nationaal Paracentrum Teuge"},
+    {11820000u, "Rotterdam Tower"},
+    {11827500u, "SPL Tower RWY 18R/36L"},
+    {11832500u, "Oostwold Radio"},
+    {11835000u, "Ameland Radio"},
+    {11840000u, "SPL Arr (Prim)"},
+    {11870000u, "Eelde Tower"},
+    {11880000u, "ACC Arr via holding SUGOL"},
+    {11895000u, "SPL Tower Backup"},
+    {11905000u, "SPL App/Dep TMA East"},
+    {11917500u, "FIC A'dam Info (N 53N)"},
+    {11922500u, "SPL Tower Prim + RWY 04/22 and 1"},
+    {11925000u, "Midden-Zeeland Radio"},
+    {11930000u, "Texel Radio"},
+    {11947500u, "Beek Tower"},
+    {11965000u, "Drachten Radio"},
+    {11970000u, "Eelde App / Regional Guard"},
+    {11995000u, "Twente Radio"},
+    {12020000u, "Beek App (Sec)"},
+    {12030000u, "Eelde App"},
+    {12055000u, "ACC Arr via holding ARTIP"},
+    {12065000u, "Seppe Radio"},
+    {12072500u, "Lelystad Info"},
+    {12082500u, "Lelystad App (Sec)"},
+    {12085833u, "MUAC Holstein Sect (FL245-355)"},
+    {12087500u, "Discrete Emergency"},
+    {12100000u, "Teuge Radio"},
+    {12120000u, "SPL App/Dep TMA West"},
+    {12130000u, "SPL KLM Snowdesk (Remote De-icin"},
+    {12150000u, "Int VHF Emergency"},
+    {12154166u, "Lelystad Baankanaal"},
+    {12155833u, "SPL Ground RWY 18R"},
+    {12159166u, "SPL Ground Backup"},
+    {12160000u, "SPL KLM PAD-control De-icing"},
+    {12160833u, "Eelde Brandweer/Havendienst"},
+    {12165000u, "SPL Outbound planner"},
+    {12170000u, "SPL Ground RWY 06/24"},
+    {12171666u, "SPL KLM De-icing P10"},
+    {12174166u, "SPL KLM De-icing P16"},
+    {12175000u, "RTM Baankanaal"},
+    {12177500u, "SPL Aproncontrol South"},
+    {12180000u, "SPL Ground RWY 04/22 09/27 36R"},
+    {12182500u, "SPL Aproncontrol (Backup)"},
+    {12187500u, "SPL Aproncontrol North"},
+    {12190000u, "SPL Ground RWY 18C/36C"},
+    {12192500u, "K-apron Schiphol-East (general a"},
+    {12195000u, "RTM Airside Ops Manager"},
+    {12197500u, "SPL Clearance delivery (start-up"},
+    {12215000u, "Budel radio"},
+    {12217500u, "Rotterdam Delivery"},
+    {12218333u, "MUAC Munster Sect (FL245-355)"},
+    {12220000u, "SPL Departure Info"},
+    {12225000u, "Ballonvaart"},
+    {12235000u, "Airshow Support Team"},
+    {12247500u, "Zweefvliegen"},
+    {12250000u, "Zweefvliegen"},
+    {12280000u, "Valschermspringers"},
+    {12281666u, "Nationaal Paracentrum Teuge"},
+    {12283333u, "MUAC Ruhr High (Above FL355)"},
+    {12295000u, "Offshore (S 53N)"},
+    {12299166u, "Rotterdam App (Prim)"},
+    {12310000u, "SAR"},
+    {12335000u, "Zweefvliegen"},
+    {12337500u, "Zweefvliegen"},
+    {12340000u, "Air-Air int"},
+    {12342500u, "Ultra Lights"},
+    {12345000u, "Air-Air int"},
+    {12347500u, "Air-Air int"},
+    {12350000u, "Zweefvliegen"},
+    {12355000u, "Vliegclub Rotterdam"},
+    {12367500u, "Lelystad Delivery (Prim)"},
+    {12370000u, "ACC Radar sect 5 (North-West)"},
+    {12382500u, "Lelystad Delivery/Tower (Sec)"},
+    {12385000u, "ACC Radar sect 3 (South outbound"},
+    {12397500u, "Beek App (Prim)"},
+    {12430000u, "FIC A'dam Info (Over land)"},
+    {12443333u, "MUAC Ruhr Sect (FL245-355)"},
+    {12457500u, "Beek Maastricht Info"},
+    {12487500u, "ACC Radar sect 2 (East outbound)"},
+    {12517500u, "Offshore (N 53N)"},
+    {12530000u, "Special Air Services Teuge"},
+    {12552500u, "Chipmunk Formation"},
+    {12575000u, "ACC Radar sect 4 (South-West)"},
+    {12597500u, "MUAC Olno High (Above FL355)"},
+    {12620000u, "SPL Volmet"},
+    {12667500u, "SPL Arr (Sec)"},
+    {12676666u, "MUAC (GAT SpecOps West)"},
+    {12680000u, "Airshow Support Team"},
+    {12735000u, "Hoogeveen Radio"},
+    {12777500u, "ACC Arr via holding RIVER"},
+    {12800000u, "Politie"},
+    {12850000u, "FIC A'dam Info (S 53N)"},
+    {12856666u, "Rotterdam Info"},
+    {12857500u, "ACC Radar sect 2 (East inbound)"},
+    {12880833u, "MUAC Celle High (Above FL355)"},
+    {12973333u, "MUAC Jever High (Above FL355)"},
+    {12997500u, "Zweefvliegen"},
+    {13002500u, "SPL KLM De-icing P12"},
+    {13012500u, "Zweefvliegen"},
+    {13015000u, "MUAC (Discrete)"},
+    {13030000u, "Lelystad HeliCentre Helicopter S"},
+    {13042500u, "Van de Bunte Aviation Teuge"},
+    {13047500u, "SPL Airside Ops Manager (AOM)"},
+    {13065000u, "SPL KLM De-icing P14"},
+    {13085000u, "SPL Aviapartner De-icing"},
+    {13095000u, "ACC Radar sect 3 (South inbound)"},
+    {13102500u, "Hilversum Radio"},
+    {13107500u, "MUAC (GAT SpecOps South)"},
+    {13115000u, "SPL App (Backup/Discrete)"},
+    {13135000u, "SPL ATC Operational Info"},
+    {13137500u, "MUAC Solling High (Above FL355)"},
+    {13140000u, "Eelde Noord Nederlandse Aeroclub"},
+    {13140833u, "SPL Dnata (Passenger services & "},
+    {13141666u, "SPL KLM Turnaround B/C/D (EUR)"},
+    {13142500u, "SPL KLM Ops"},
+    {13143333u, "SPL KLM Dispatch/Flow Control (S"},
+    {13147500u, "Lelystad Vliegclub Flevo"},
+    {13150000u, "A'dam Heliport/Heliport Ops"},
+    {13155833u, "SPL Swissport A'dam Handling"},
+    {13156666u, "Jet NL Schiphol-Oost"},
+    {13157500u, "SPL Aviapartner Handling A'dam"},
+    {13159166u, "SPL Viggo A'dam Handling"},
+    {13160000u, "Aviapartner Executive Schiphol-O"},
+    {13162500u, "Jet Aviation NL Schiphol-Oost"},
+    {13165000u, "SPL KLM Ops (Flightwatch)"},
+    {13166666u, "SPL Swissport Cargo"},
+    {13168333u, "SPL TUI Ops"},
+    {13170000u, "Heliport Stroe (Stroe Radio)"},
+    {13175000u, "Beek Maastricht Handling"},
+    {13177500u, "SPL KLM Snowdesk (Gate De-icing)"},
+    {13180000u, "SPL Menzies Aviation Handling"},
+    {13185000u, "SPL Dnata (Cargo & full freighte"},
+    {13187500u, "SPL Jet Support Ops"},
+    {13190000u, "SPL Transavia Maintenance"},
+    {13192500u, "SPL Martinair Ops"},
+    {13194166u, "SPL KLM Maintenance"},
+    {13195833u, "SPL KLM Turnaround E/F/G (ICA)"},
+    {13197500u, "SPL KLM Cityhopper Maintenance"},
+    {13208333u, "MUAC Delta High (Above FL365)"},
+    {13220000u, "MUAC Koksy Sect (FL245-355)"},
+    {13231666u, "MUAC Luxemburg High (Above FL355"},
+    {13275000u, "MUAC Koksy High en Nicky High (A"},
+    {13277500u, "MUAC Holstein High (Above FL355)"},
+    {13285000u, "MUAC Olno Sect (FL245-355)"},
+    {13297500u, "SPL Arrival Info"},
+    {13321666u, "MUAC Delta Sect (Sec)"},
+    {13335000u, "MUAC Luxemburg Sect (FL245-355)"},
+    {13355000u, "Eelde Info"},
+    {13395000u, "MUAC Celle Sect (FL245-355)"},
+    {13407500u, "MUAC (GAT SpecOps North 2)"},
+    {13437500u, "ACC Radar sect 1 (North)"},
+    {13452500u, "Lelystad App (Prim)"},
+    {13470833u, "MUAC Solling Sect (FL245-355)"},
+    {13487500u, "SPL Baankanaal"},
+    {13510833u, "SPL Tower RWY 06/24"},
+    {13517500u, "Lelystad Tower (Prim)"},
+    {13550833u, "MUAC Delta Middle Sect (FL335-36"},
+    {13595833u, "MUAC Delta Sect (FL245-335)"},
+    {13597500u, "MUAC Nicky Sect (FL245-355)"},
+    {13625000u, "Red Sansation Teuge"},
+    {13646666u, "MUAC Jever Sect (FL245-355)"},
 };
 
-// List mode of the channel source: sweep a built-in frequency table instead
-// of the memory channels (MIL LIST). 0 = normal memory-channel scan.
-// SAT LIST: UHF SATCOM downlink transponders 243-270 MHz reported active by
-// UR4UNR "SATCOM FREQUENCY" (June 2026: Skynet 4/5, Sicral 1B/2/5B,
-// COMSATBw 1/2, UFO 2/7/10/11, FLTSATCOM 8, Intelsat 22 ...), only the
-// 25 kHz-wide ones (the 5 kHz channels are mostly digital/DAMA). FM with AFC
-// like the SATCOM scan. 10 Hz units.
-static const uint32_t satList[] = {
-    24362500u, 24380000u, 24391500u, 24422500u, 24427500u, 24497500u,
-    24520000u, 24580000u, 24585000u, 24595000u, 24670000u, 24745000u,
-    24845000u, 24875000u, 24882500u, 24940000u, 24949000u, 24953000u,
-    24980000u, 24989000u, 25009000u, 25035000u, 25070000u, 25090000u,
-    25157500u, 25160000u, 25185000u, 25195000u, 25205000u, 25215000u,
-    25220000u, 25240000u, 25245000u, 25250000u, 25255000u, 25262500u,
-    25275000u, 25330000u, 25355000u, 25360000u, 25367500u, 25372500u,
-    25382500u, 25385000u, 25395000u, 25473000u, 25477500u, 25525000u,
-    25527500u, 25535000u, 25577500u, 25685000u, 25707500u, 25714000u,
-    25715000u, 25717500u, 25719000u, 25720000u, 25725000u, 25735000u,
-    25745000u, 25750000u, 25760000u, 25770000u, 25775000u, 25777500u,
-    25822500u, 25835000u, 25845000u, 25850000u, 25865000u, 25870000u,
-    25900000u, 25905000u, 25997500u, 26007500u, 26012500u, 26017500u,
-    26025000u, 26037500u, 26045000u, 26047500u, 26052500u, 26055000u,
-    26057500u, 26062500u, 26065000u, 26090000u, 26095000u, 26110000u,
-    26120000u, 26140000u, 26157500u, 26160000u, 26162500u, 26165000u,
-    26167500u, 26170000u, 26172500u, 26177500u, 26182500u, 26185000u,
-    26187500u, 26190000u, 26192500u, 26195000u, 26197500u, 26200000u,
-    26202500u, 26357500u, 26367500u, 26372500u, 26377500u, 26380000u,
-    26382500u, 26387500u, 26392500u, 26525000u, 26532500u, 26535000u,
-    26537500u, 26545000u, 26547500u, 26555000u, 26567500u, 26585000u,
-    26675000u, 26685000u, 26697500u, 26705000u, 26715000u, 26720000u,
-    26740000u, 26757500u, 26787500u, 26795000u, 26800000u, 26805000u,
-    26810000u, 26815000u, 26825000u, 26845000u, 26972500u,
+static const ListEntry_t satList[] = {
+    {24362500u, "UFO 11"},
+    {24380000u, "Intelsat 22"},
+    {24391500u, "UFO 11"},
+    {24422500u, "UFO 11"},
+    {24427500u, "SATCOM"},
+    {24497500u, "Skynet 4C"},
+    {24520000u, "UFO 10"},
+    {24580000u, "Skynet 5C"},
+    {24585000u, "Skynet 5A"},
+    {24595000u, "Skynet 5D"},
+    {24670000u, "Skynet 4C"},
+    {24745000u, "Skynet 5D"},
+    {24845000u, "Skynet 4C"},
+    {24875000u, "Comsat BW2"},
+    {24882500u, "UFO 11"},
+    {24940000u, "Comsat BW1"},
+    {24949000u, "Skynet 5B"},
+    {24953000u, "Skynet 5C"},
+    {24980000u, "Skynet 4C"},
+    {24989000u, "Skynet 5D"},
+    {25009000u, "Skynet 5B"},
+    {25035000u, "SATCOM"},
+    {25070000u, "UFO 11"},
+    {25090000u, "Comsat BW2"},
+    {25157500u, "Intelsat 22"},
+    {25160000u, "Intelsat 22"},
+    {25185000u, "UFO 11"},
+    {25195000u, "UFO 10"},
+    {25205000u, "UFO 10"},
+    {25215000u, "FLT 8"},
+    {25220000u, "Sicral 1B"},
+    {25240000u, "Sicral 1B"},
+    {25245000u, "Sicral 1B"},
+    {25250000u, "Sicral 1B"},
+    {25255000u, "Sicral 1B"},
+    {25262500u, "Sicral 1B"},
+    {25275000u, "Skynet 5B"},
+    {25330000u, "Skynet 5B"},
+    {25355000u, "UFO 11"},
+    {25360000u, "Sicral 2"},
+    {25367500u, "SATCOM"},
+    {25372500u, "Intelsat 22"},
+    {25382500u, "Skynet 5C"},
+    {25385000u, "UFO 10"},
+    {25395000u, "Skynet 5D"},
+    {25473000u, "Skynet 5D"},
+    {25477500u, "SATCOM"},
+    {25525000u, "UFO 11"},
+    {25527500u, "SATCOM"},
+    {25535000u, "UFO 2"},
+    {25577500u, "Comsat BW1"},
+    {25685000u, "UFO 11"},
+    {25707500u, "SATCOM"},
+    {25714000u, "FLT 8"},
+    {25715000u, "FLT 8"},
+    {25717500u, "UFO 11"},
+    {25719000u, "FLT 8"},
+    {25720000u, "Sicral 2"},
+    {25725000u, "Sicral 2"},
+    {25735000u, "Sicral 2"},
+    {25745000u, "Skynet 5C"},
+    {25750000u, "UFO 10"},
+    {25760000u, "Skynet 5A"},
+    {25770000u, "Skynet 4E"},
+    {25775000u, "Skynet 4C"},
+    {25777500u, "Intelsat 22"},
+    {25822500u, "UFO 2"},
+    {25835000u, "UFO 11"},
+    {25845000u, "UFO 2"},
+    {25850000u, "UFO 11"},
+    {25865000u, "FLT 8"},
+    {25870000u, "Skynet 4C"},
+    {25900000u, "Comsat BW2"},
+    {25905000u, "SATCOM"},
+    {25997500u, "SATCOM"},
+    {26007500u, "Sicral 1B"},
+    {26012500u, "Sicral 1B"},
+    {26017500u, "Sicral 1B"},
+    {26025000u, "Sicral 5B"},
+    {26037500u, "UFO 11"},
+    {26045000u, "UFO 11"},
+    {26047500u, "UFO 11"},
+    {26052500u, "UFO 10"},
+    {26055000u, "Intelsat 22"},
+    {26057500u, "UFO 10"},
+    {26062500u, "UFO 11"},
+    {26065000u, "SATCOM"},
+    {26090000u, "Skynet 5D"},
+    {26095000u, "UFO 7"},
+    {26110000u, "Skynet 5A"},
+    {26120000u, "Skynet 5B"},
+    {26140000u, "Skynet 4C"},
+    {26157500u, "UFO 11"},
+    {26160000u, "Intelsat 22"},
+    {26162500u, "UFO 10"},
+    {26165000u, "Intelsat 22"},
+    {26167500u, "UFO 11"},
+    {26170000u, "UFO 11"},
+    {26172500u, "UFO 10"},
+    {26177500u, "UFO 11"},
+    {26182500u, "UFO 10"},
+    {26185000u, "Intelsat 22"},
+    {26187500u, "UFO 11"},
+    {26190000u, "SATCOM"},
+    {26192500u, "UFO 10"},
+    {26195000u, "UFO 11"},
+    {26197500u, "UFO 11"},
+    {26200000u, "Skynet 5D"},
+    {26202500u, "Intelsat 22"},
+    {26357500u, "UFO 11"},
+    {26367500u, "UFO 11"},
+    {26372500u, "UFO 11"},
+    {26377500u, "UFO 2"},
+    {26380000u, "UFO 11"},
+    {26382500u, "UFO 11"},
+    {26387500u, "UFO 2"},
+    {26392500u, "UFO 11"},
+    {26525000u, "UFO 11"},
+    {26532500u, "UFO 11"},
+    {26535000u, "UFO 10"},
+    {26537500u, "UFO 11"},
+    {26545000u, "UFO 10"},
+    {26547500u, "UFO 11"},
+    {26555000u, "FLT 8"},
+    {26567500u, "Intelsat 22"},
+    {26585000u, "Intelsat 22"},
+    {26675000u, "UFO 11"},
+    {26685000u, "UFO 10"},
+    {26697500u, "UFO 11"},
+    {26705000u, "Intelsat 22"},
+    {26715000u, "Sicral 2"},
+    {26720000u, "Sicral 2"},
+    {26740000u, "UFO 11"},
+    {26757500u, "UFO 11"},
+    {26787500u, "Sicral 1B"},
+    {26795000u, "Sicral 1B"},
+    {26800000u, "Sicral 1B"},
+    {26805000u, "SATCOM"},
+    {26810000u, "Sicral 1B"},
+    {26815000u, "UFO 11"},
+    {26825000u, "UFO 10"},
+    {26845000u, "UFO 11"},
+    {26972500u, "UFO 11"},
 };
 
-static const uint32_t *scanList = 0;
-static uint16_t        scanListN = 0;
+static const ListEntry_t *const civMilList[] = {
+    &milList[0], &milList[1], &milList[2], &milList[3], &milList[4], &milList[5],
+    &milList[6], &milList[7], &milList[8], &civList[0], &civList[1], &civList[2],
+    &civList[3], &civList[4], &civList[5], &civList[6], &civList[7], &milList[9],
+    &civList[8], &civList[9], &civList[10], &civList[11], &civList[12], &civList[13],
+    &civList[14], &civList[15], &milList[10], &civList[16], &civList[17], &civList[18],
+    &civList[19], &milList[11], &civList[20], &civList[21], &milList[12], &civList[22],
+    &civList[23], &milList[13], &civList[24], &civList[25], &civList[26], &civList[27],
+    &civList[28], &civList[29], &civList[30], &civList[31], &civList[32], &civList[33],
+    &civList[34], &civList[35], &civList[36], &civList[37], &milList[15], &civList[38],
+    &civList[39], &milList[16], &civList[40], &civList[41], &civList[42], &civList[43],
+    &civList[44], &civList[45], &civList[46], &civList[47], &civList[48], &civList[49],
+    &milList[18], &civList[50], &civList[51], &civList[52], &civList[53], &civList[54],
+    &civList[55], &civList[56], &civList[57], &civList[58], &civList[59], &civList[60],
+    &civList[61], &civList[62], &civList[63], &milList[19], &milList[20], &civList[64],
+    &civList[65], &civList[66], &civList[67], &civList[68], &civList[69], &civList[70],
+    &civList[71], &milList[21], &civList[72], &civList[73], &civList[74], &civList[75],
+    &civList[76], &milList[22], &civList[77], &civList[78], &milList[23], &civList[79],
+    &civList[80], &milList[24], &civList[81], &civList[82], &milList[25], &civList[83],
+    &civList[84], &milList[26], &civList[85], &milList[27], &civList[86], &civList[87],
+    &civList[88], &civList[89], &civList[90], &civList[91], &civList[92], &milList[28],
+    &civList[93], &civList[94], &civList[95], &civList[96], &milList[29], &milList[30],
+    &civList[97], &milList[31], &civList[98], &civList[99], &civList[100], &civList[101],
+    &civList[102], &civList[103], &civList[104], &civList[105], &civList[106], &civList[107],
+    &milList[32], &civList[108], &civList[109], &civList[110], &civList[111], &civList[112],
+    &civList[113], &civList[114], &civList[115], &civList[116], &civList[117], &civList[118],
+    &civList[119], &civList[120], &civList[121], &civList[122], &civList[123], &civList[124],
+    &civList[125], &civList[126], &civList[127], &civList[128], &civList[129], &civList[130],
+    &civList[131], &civList[132], &civList[133], &civList[134], &civList[135], &milList[37],
+    &civList[136], &civList[137], &civList[138], &milList[38], &civList[139], &milList[39],
+    &civList[140], &civList[141], &civList[142], &milList[40], &milList[41], &civList[143],
+    &civList[144], &civList[145], &civList[146], &milList[42], &civList[147], &civList[148],
+    &civList[149], &civList[150], &civList[151], &civList[152], &civList[153], &civList[154],
+    &civList[155], &civList[156], &civList[157], &civList[158], &civList[159], &civList[160],
+    &milList[43], &civList[161], &civList[162], &milList[44], &milList[45], &milList[46],
+    &milList[47], &milList[48], &milList[49], &milList[50], &milList[51], &milList[52],
+    &milList[53], &milList[54], &milList[55], &milList[56], &milList[57], &milList[58],
+    &milList[59], &milList[60], &milList[61], &milList[62], &milList[63], &milList[64],
+    &milList[65], &milList[66], &milList[67], &milList[68], &milList[69], &milList[70],
+    &milList[71], &milList[72], &milList[73], &milList[74], &milList[75], &milList[76],
+    &milList[77], &milList[78], &milList[79], &milList[80], &milList[81], &milList[82],
+    &milList[83], &milList[84], &milList[85], &milList[86], &milList[87], &milList[88],
+    &milList[89], &milList[90], &milList[91], &milList[92], &milList[93], &milList[94],
+    &milList[95], &milList[96], &milList[97], &milList[98], &milList[99], &milList[100],
+    &milList[101], &milList[102], &milList[103], &milList[104], &milList[105], &milList[106],
+    &milList[107], &milList[108], &milList[109], &milList[110], &milList[111], &milList[112],
+    &milList[113], &milList[114], &milList[115], &milList[116], &milList[117], &milList[118],
+    &milList[119], &milList[120], &milList[121], &milList[122], &milList[123], &milList[124],
+    &milList[125], &milList[126], &milList[127], &milList[128], &milList[129], &milList[130],
+    &milList[131], &milList[132], &milList[133], &milList[134], &milList[135], &milList[136],
+    &milList[137], &milList[138], &milList[139], &milList[140], &milList[141], &milList[142],
+    &milList[143], &milList[144], &milList[145], &milList[146], &milList[147], &milList[148],
+    &milList[149], &milList[150], &milList[151], &milList[152], &milList[153], &milList[154],
+    &milList[155], &milList[156], &milList[157], &milList[158], &milList[159], &milList[160],
+    &milList[161], &milList[162], &milList[163], &milList[164], &milList[165], &milList[166],
+    &milList[167], &milList[168], &milList[169], &milList[170], &milList[171], &milList[172],
+    &milList[173], &milList[174], &milList[175], &milList[176], &milList[177], &milList[178],
+    &milList[179], &milList[180], &milList[181], &milList[182], &milList[183], &milList[184],
+    &milList[185], &milList[186], &milList[187], &milList[188], &milList[189], &milList[190],
+    &milList[191], &milList[192], &milList[193], &milList[194], &milList[195], &milList[196],
+    &milList[197], &milList[198], &milList[199], &milList[200], &milList[201], &milList[202],
+    &milList[203], &milList[204], &milList[205], &milList[206], &milList[207], &milList[208],
+    &milList[209], &milList[210], &milList[211], &milList[212], &milList[213], &milList[214],
+    &milList[215], &milList[216], &milList[217], &milList[218], &milList[219], &milList[220],
+    &milList[221], &milList[222], &milList[223], &milList[224], &milList[225], &milList[226],
+    &milList[227], &milList[228], &milList[229],
+};
+
+enum
+{
+    LIST_NONE = 0,
+    LIST_MIL,
+    LIST_CIV,
+    LIST_CIVMIL,
+    LIST_SAT,
+};
+static uint8_t                    scanList  = LIST_NONE;   // active built-in list
+static const ListEntry_t         *scanListA = 0;           // array lists ...
+static const ListEntry_t *const  *scanListP = 0;           // ... or pointer lists
+static uint16_t                   scanListN = 0;
+static const char                *lastListName = 0;        // last lock's name
+
+static const ListEntry_t *ListAt(uint16_t i)
+{
+    if (i >= scanListN) i = 0;
+    return scanListP ? scanListP[i] : &scanListA[i];
+}
+
 static uint32_t ChanFreq(uint16_t ch)
 {
-    if (scanList) return (ch < scanListN) ? scanList[ch] : scanList[0];
+    if (scanList) return ListAt(ch)->f;
     return SETTINGS_FetchChannelFrequency(ch);
 }
 static uint16_t scanChannelLast = 0;
@@ -840,12 +1378,17 @@ static uint16_t scanChannelLast = 0;
 static bool AviationScan(void)
 {
     return activePreset == &presetAirband || activePreset == &presetMil ||
-           scanList == milList || scanList == civList;
+           scanList == LIST_MIL || scanList == LIST_CIV || scanList == LIST_CIVMIL;
 }
 
 static bool CivListActive(void)
 {
-    return scanList == civList;
+    return scanList == LIST_CIV;
+}
+
+static bool CivMilActive(void)
+{
+    return scanList == LIST_CIVMIL;
 }
 static uint32_t scanChannelFirstF = 0;
 static uint32_t scanChannelLastF = 0;
@@ -1377,10 +1920,10 @@ static uint8_t MinDbmContext(void)
 // layout RADIO_ConfigureChannel reads for the main screen.
 static ModulationMode_t FetchChannelModulation(uint16_t channel)
 {
-    if (scanList == satList) return MODULATION_FM;   // SAT LIST: FM
+    if (scanList == LIST_SAT) return MODULATION_FM;  // SAT LIST: FM
     if (scanList)                             // MIL / CIV LIST: aviation AM;
-        return (ChanFreq(channel) < 10800000u) ? MODULATION_FM   // DHC low-VHF
-                                               : MODULATION_AM;
+        return (scanInfo.f < 10800000u) ? MODULATION_FM   // DHC low-VHF
+                                        : MODULATION_AM;  // (the locked f)
     uint8_t flags = 0;
     PY25Q16_ReadBuffer(ADRESS_CHANNELS + channel * 16 + 11, &flags, 1);
     uint8_t mod = flags >> 4;
@@ -1395,6 +1938,16 @@ static void TuneToPeak()
     scanInfo.f = peak.f;
     scanInfo.rssi = peak.rssi;
     scanInfo.i = peak.i;
+
+    // built-in lists: remember the locked channel's name for the bottom row
+    // (looked up by frequency: scanChannel is wherever the sweep stopped)
+    if (scanList)
+        for (uint16_t k = 0; k < scanListN; k++)
+            if (AbsDiff(ListAt(k)->f, peak.f) <= 100u)
+            {
+                lastListName = ListAt(k)->n;
+                break;
+            }
 
     // Demodulate what we lock: memory channels carry their modulation in the
     // record (MIL LIST: always AM); the civil airband is always AM; everything
@@ -1766,8 +2319,8 @@ static void LoadScanChannels()
         scanChannelCount  = scanListN;
         scanChannelFirst  = 0;
         scanChannelLast   = (uint16_t)(scanListN - 1);
-        scanChannelFirstF = scanList[0];
-        scanChannelLastF  = scanList[scanListN - 1];
+        scanChannelFirstF = ListAt(0)->f;
+        scanChannelLastF  = ListAt((uint16_t)(scanListN - 1))->f;
         scanChannel = 0;
         scanChannelPending = false;
         memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
@@ -2892,8 +3445,8 @@ static void ShowChannelName(uint32_t f)
         if (scanList && (airDx || airKa))
             AirModeTag(contextName, sizeof(contextName));
         else if (scanList)
-            sprintf(contextName, scanList == satList ? "SAT LIST" :
-                                 CivListActive() ? "CIV LIST" : "MIL LIST");
+            sprintf(contextName, scanList == LIST_SAT ? "SAT LIST" : CivListActive() ? "CIV LIST" :
+                                 scanList == LIST_CIVMIL ? "CIV+MIL" : "MIL LIST");
         else
             SETTINGS_FetchChannelName(contextName, scanChannel);
         if (contextName[0] == 0)
@@ -2979,15 +3532,26 @@ static void DrawNums()
         // Channel scan: show the active scan list and the position within
         // the sweep instead of a meaningless first..last frequency range.
         if (scanList)
-            sprintf(String, scanList == satList ? "SAT" : CivListActive() ? "CIV" : "MIL");
-        else if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
-            sprintf(String, "SL ALL");
+        {
+            // built-in lists: the name of the last channel a lock was heard
+            // on (stays after the lock ends; the list tag is on the status row)
+            if (lastListName)
+            {
+                snprintf(String, sizeof(String), "%s", lastListName);
+                GUI_DisplaySmallest(String, 0, 49, false, true);
+            }
+        }
         else
-            sprintf(String, "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
-        GUI_DisplaySmallest(String, 0, 49, false, true);
+        {
+            if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
+                sprintf(String, "SL ALL");
+            else
+                sprintf(String, "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
+            GUI_DisplaySmallest(String, 0, 49, false, true);
 
-        sprintf(String, "%u/%u", (unsigned)(scanInfo.i + 1), (unsigned)scanChannelCount);
-        GUI_DisplaySmallest(String, 48, 49, false, true);
+            sprintf(String, "%u/%u", (unsigned)(scanInfo.i + 1), (unsigned)scanChannelCount);
+            GUI_DisplaySmallest(String, 48, 49, false, true);
+        }
     }
     else
     {
@@ -4645,37 +5209,42 @@ void APP_RunAirbandSpectrum(void)
     activePreset = 0;
 }
 
-// Quick Menu: the built-in MIL LIST (known military aviation frequencies).
+// Quick menu: the built-in lists (MIL / CIV / CIV+MIL / SAT LIST).
+static void RunList(uint8_t id, const ListEntry_t *a, const ListEntry_t *const *ptrs, uint16_t n)
+{
+    scanList  = id;
+    scanListA = a;
+    scanListP = ptrs;
+    scanListN = n;
+    lastListName = 0;
+    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
+    APP_RunSpectrum();
+    scanList  = LIST_NONE;
+    scanListA = 0;
+    scanListP = 0;
+    scanListN = 0;
+}
+
 void APP_RunSatListSpectrum(void)
 {
     gSetting_satcom_afc = 1;            // Doppler / off-raster: as the SATCOM scan
-    scanList  = satList;
-    scanListN = (uint16_t)ARRAY_SIZE(satList);
-    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
-    APP_RunSpectrum();
-    scanList  = 0;
-    scanListN = 0;
+    RunList(LIST_SAT, satList, 0, (uint16_t)ARRAY_SIZE(satList));
     gSetting_satcom_afc = 0;
 }
 
 void APP_RunCivListSpectrum(void)
 {
-    scanList  = civList;
-    scanListN = (uint16_t)ARRAY_SIZE(civList);
-    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
-    APP_RunSpectrum();
-    scanList  = 0;
-    scanListN = 0;
+    RunList(LIST_CIV, civList, 0, (uint16_t)ARRAY_SIZE(civList));
 }
 
 void APP_RunMilListSpectrum(void)
 {
-    scanList  = milList;
-    scanListN = (uint16_t)ARRAY_SIZE(milList);
-    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
-    APP_RunSpectrum();
-    scanList  = 0;
-    scanListN = 0;
+    RunList(LIST_MIL, milList, 0, (uint16_t)ARRAY_SIZE(milList));
+}
+
+void APP_RunCivMilListSpectrum(void)
+{
+    RunList(LIST_CIVMIL, 0, civMilList, (uint16_t)ARRAY_SIZE(civMilList));
 }
 
 // Quick Menu: military aviation UHF (AM) 225-380 MHz.
