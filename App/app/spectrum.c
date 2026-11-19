@@ -129,6 +129,28 @@ static bool InBlockedRange(uint32_t f)
     return false;
 }
 
+// Airband data link, never voice (buzzing / beeping bursts): the ACARS
+// channels inside the voice part of the band and the VDL segment
+// 136.700-136.975 MHz. Used to be excluded by the AIRBAND SCAN preset only,
+// so Close Call AIR (and VHF+UHF / ALL) and range scans still stopped on it.
+static const uint32_t airbandDataFreqs[] = {
+    13152500u, 13155000u, 13172500u, 13182500u,
+};
+
+static bool IsAirbandData(uint32_t f)
+{
+    if (f >= 13669500u && f <= 13700000u)       // VDL 136.700-136.975 (+-5 kHz)
+        return true;
+    for (uint8_t i = 0; i < ARRAY_SIZE(airbandDataFreqs); i++)
+    {
+        const uint32_t d = (f > airbandDataFreqs[i]) ? f - airbandDataFreqs[i]
+                                                      : airbandDataFreqs[i] - f;
+        if (d <= 100u)                           // +-1 kHz
+            return true;
+    }
+    return false;
+}
+
 void SPECTRUM_LoadUserBlocks(void)
 {
     uint32_t buf[1 + USER_BLOCK_MAX];
@@ -173,6 +195,7 @@ bool SPECTRUM_IsPermanentlyBlocked(uint32_t f)
 {
     if (!userBlocksLoaded) SPECTRUM_LoadUserBlocks();
     return InBlockedRange(f) ||
+           IsAirbandData(f) ||
            NearAny(f, userBlocks, userBlockCount) ||
            IsChipSpur(f);
 }
@@ -608,12 +631,6 @@ static void ResetSurveyFloors(void)
     lastZoomFailF = 0;
 }
 
-// ACARS data channels inside the voice part of the airband (Europe/global):
-// pre-blocked in the AIRBAND preset so the scan never stops on data bursts.
-static const uint32_t airbandDataFreqs[] = {
-    13152500u, 13155000u, 13172500u, 13182500u,
-};
-
 // Steady-carrier detector (AM listening): a voice carrier's RSSI moves with
 // the modulation; an internal birdie (heard as a pure tone or plain hiss) or
 // a data/interference carrier sits dead flat. If the RSSI spread over
@@ -824,6 +841,20 @@ void LockAGC()
     RADIO_SetupAGC(false, lockAGC);
     //lockAGC = true;
     lockAGC = false;
+}
+
+// RADIO_SetModulation(AM) hands the gain to the main screen's software AM
+// servo (chip AGC off, REG_13 fixed at the servo's last gain). The spectrum
+// never runs that servo, so the gain stayed frozen: the first airband/MIL
+// sweep ran at whatever gain the servo had last used, and AM locks found by
+// a range or channel scan (incl. MIL LIST) were heard at a fixed gain with
+// no AGC at all, while the AIRBAND SCAN preset listened with the chip AGC.
+// Re-apply the spectrum's own AGC regime after every modulation change, so
+// a sweep or an AM listen behaves the same however it got there.
+static void SetModulationSpec(ModulationMode_t modulation)
+{
+    RADIO_SetModulation(modulation);
+    RADIO_SetupAGC(false, lockAGC);
 }
 
 static void SetRegMenuValue(uint8_t st, bool add)
@@ -1138,19 +1169,20 @@ static void TuneToPeak()
     scanInfo.i = peak.i;
 
     // Demodulate what we lock: memory channels carry their modulation in the
-    // record; the civil airband is always AM; everything else keeps (or
-    // restores) the modulation the scan was started with.
-    ModulationMode_t wanted = settings.modulationType;
+    // record (MIL LIST: always AM); the civil airband is always AM; everything
+    // else uses the modulation the scan was started with. (The old "AM outside
+    // 108-137 MHz -> back to the scan's modulation" rule also overrode the
+    // channel record, so MIL LIST's UHF / 138-144 MHz entries and AM memory
+    // channels were demodulated as FM whenever the VFO was in FM.)
+    ModulationMode_t wanted = scanBaseModulation;
     if (scanSource == SCAN_SRC_CHANNELS)
         wanted = FetchChannelModulation(scanChannel);
     if (scanInfo.f >= 10800000u && scanInfo.f <= 13700000u)
         wanted = MODULATION_AM;
-    else if (wanted == MODULATION_AM && scanBaseModulation != MODULATION_AM)
-        wanted = scanBaseModulation;
     if (wanted != settings.modulationType)
     {
         settings.modulationType = wanted;
-        RADIO_SetModulation(wanted);
+        SetModulationSpec(wanted);
     }
 
     // UHF survey sweeps a 25 kHz raster (400.000 + n*25k): the transmitter
@@ -1257,6 +1289,41 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     // median, full settle wait); a weak/far FM signal fluctuates more than
     // 2 dB over 60 ms, which made the strict check reject real stations.
     return (hi - lo) <= (IsSurveyPreset() ? 12 : 4);
+}
+
+// Open on the sweep's peak if it is over the gate and passes the open
+// confirmation. A carrier that fails the confirmation (level not stable)
+// used to stay the sweep's peak, so every weaker carrier later in the sweep
+// was ignored - for up to ~1.4 sweeps (peak.t limit) - while the failing one
+// was re-confirmed (60 ms) at every phase end. Give it one retry (a weak,
+// fading voice carrier may pass the next time); after a second failure in a
+// row forget it for this sweep, so the next phases / the return half-sweep
+// can open on something else. (Survey zooms keep their own handling.)
+static uint32_t confirmFailF = 0;
+
+static bool TryOpenPeak(void)
+{
+    if (!IsPeakOverOpenLevel())
+        return false;
+    if (ConfirmPeakOpen(GetOpenLevel()))
+    {
+        confirmFailF = 0;
+        return true;
+    }
+    if (!IsSurveyPreset() && peak.f)
+    {
+        if (confirmFailF && AbsDiff(peak.f, confirmFailF) <= 100u)
+        {
+            confirmFailF = 0;
+            ResetPeak();
+            scanInfo.rssiMax = 0;
+            scanInfo.fPeak   = 0;
+            scanInfo.iPeak   = 0;
+        }
+        else
+            confirmFailF = peak.f;
+    }
+    return false;
 }
 
 static void ToggleAudio(bool on)
@@ -1471,7 +1538,7 @@ static void InitScanPosition()
     if (settings.modulationType != scanBaseModulation)
     {
         settings.modulationType = scanBaseModulation;
-        RADIO_SetModulation(scanBaseModulation);
+        SetModulationSpec(scanBaseModulation);
     }
 
     if (scanSource == SCAN_SRC_CHANNELS)
@@ -1740,12 +1807,21 @@ static void Measure()
     // KA52M DynSQL baseline (shared with Close Call): adopt the first
     // measurement, drop instantly to a signal while listening, otherwise
     // follow the noise with a slow IIR. 0 keeps the gate permissive.
+    // While listening the reading IS the carrier: it may pull the floor down
+    // but never up. (It used to feed the IIR, so a long transmission dragged
+    // the floor - and the gate, floor + 3 dB - up to its own level; in a
+    // channel scan that channel's bin then needed many sweeps to recover and
+    // a weaker reply on the same channel, e.g. the aircraft answering the
+    // tower, did not open.)
     if (rssi > 0)
     {
         if (scanFloor == 0)
             scanFloor = rssi;
-        else if (isListening && rssi < scanFloor)
-            scanFloor = rssi;
+        else if (isListening)
+        {
+            if (rssi < scanFloor)
+                scanFloor = rssi;
+        }
         else
             scanFloor = (uint16_t)((scanFloor * 7u + rssi) / 8u);
     }
@@ -1756,9 +1832,15 @@ static void Measure()
     {
         uint16_t *bin = &chanFloorSlots[(uint16_t)scanInfo.i & (CHAN_FLOOR_SLOTS - 1)];
         if (*bin == 0)
-            *bin = rssi;
-        else if (isListening && rssi < *bin)
-            *bin = rssi;
+        {
+            if (!isListening)               // never adopt a carrier as noise
+                *bin = rssi;
+        }
+        else if (isListening)
+        {
+            if (rssi < *bin)
+                *bin = rssi;
+        }
         else
             *bin = (uint16_t)((*bin * 7u + rssi) / 8u);
     }
@@ -1812,7 +1894,7 @@ static void ResetSpectrumToDefaults()
     // Keep frequency/range unchanged; recompute move step from fresh scan params.
     settings.frequencyChangeStep = GetBW() >> 1;
 
-    RADIO_SetModulation(settings.modulationType);
+    SetModulationSpec(settings.modulationType);
     BK4819_SetFilterBandwidth(settings.listenBw, false);
 
     listenLowCount = 0;
@@ -1974,7 +2056,10 @@ static void ToggleModulation()
     {
         settings.modulationType = MODULATION_FM;
     }
-    RADIO_SetModulation(settings.modulationType);
+    // The sweep restores scanBaseModulation at every start (InitScanPosition),
+    // which undid this key right away: make the choice the new base.
+    scanBaseModulation = (ModulationMode_t)settings.modulationType;
+    SetModulationSpec(settings.modulationType);
 
     // Re-arm runtime spectrum state for the new demodulation profile.
     // USB and FM can have very different RSSI/noise floors, so keeping the
@@ -3598,7 +3683,7 @@ static void UpdateScan()
         }
         if (zoomed && lastZoomWhy != 'M')
             lastZoomWhy = IsPeakOverOpenLevel() ? 'C' : 'G';   // 'C' -> 'O' below
-        if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
+        if (TryOpenPeak())
         {
             if (zoomed) lastZoomWhy = 'O';
             if (IsSurveyPreset() && statOpens < 999) statOpens++;
@@ -3667,7 +3752,7 @@ static void UpdateScan()
     preventKeypress = false;
 
     UpdatePeakInfo();
-    if (IsPeakOverOpenLevel() && ConfirmPeakOpen(GetOpenLevel()))
+    if (TryOpenPeak())
     {
         ToggleRX(true);
         TuneToPeak();
@@ -3724,7 +3809,7 @@ static void ReleaseListen(void)
         if (settings.modulationType != scanBaseModulation)
         {
             settings.modulationType = scanBaseModulation;
-            RADIO_SetModulation(scanBaseModulation);
+            SetModulationSpec(scanBaseModulation);
         }
         scanInfo.i = resumeI;
         scanInfo.f = resumeF;
@@ -3829,8 +3914,13 @@ static void UpdateListening()
         listenPrevRssi > LISTEN_DROP_EXIT_RSSI)
     {
         // End TX usually appears as a sharp RSSI fall; leave RX quickly and
-        // resume sweep instead of waiting for the debounce path.
-        abruptDrop = (scanInfo.rssi + LISTEN_DROP_EXIT_RSSI) <= listenPrevRssi;
+        // resume sweep instead of waiting for the debounce path. The fall
+        // must also take the level below the open gate: a strong carrier
+        // that dips 10 dB but is still well above it (fading aircraft,
+        // flutter, the chip AGC stepping its gain down) is still there - it
+        // used to be dropped mid-sentence and re-found a sweep later.
+        abruptDrop = (scanInfo.rssi + LISTEN_DROP_EXIT_RSSI) <= listenPrevRssi &&
+                     scanInfo.rssi < GetOpenLevel();
     }
     listenPrevRssi = scanInfo.rssi;
 
@@ -4061,6 +4151,7 @@ void APP_RunSpectrum()
     memset(noiseSkipF, 0, sizeof(noiseSkipF));
     memset(noiseSkipLevel, 0, sizeof(noiseSkipLevel));
     lastNoiseRelF = 0;
+    confirmFailF = 0;
     bandMenuOpen = false;
     lastSweepMs = 0;
     SPECTRUM_LoadUserBlocks();
@@ -4119,11 +4210,8 @@ void APP_RunSpectrum()
             }
             scanBandCount = ARRAY_SIZE(satcomBands);
         }
-        if (activePreset == &presetAirband)
-        {
-            for (uint8_t k = 0; k < ARRAY_SIZE(airbandDataFreqs); k++)
-                blacklistFreqs[blacklistFreqsCount++] = airbandDataFreqs[k];
-        }
+        // (the airband ACARS / VDL channels are permanently blocked for every
+        // scan now, see IsAirbandData)
     }
     else if (scanSource == SCAN_SRC_BANDS)
     {
@@ -4167,7 +4255,7 @@ void APP_RunSpectrum()
     scanStartFromLeft = true;
 
     ToggleRX(true), ToggleRX(false); // hack to prevent noise when squelch off
-    RADIO_SetModulation(settings.modulationType =
+    SetModulationSpec(settings.modulationType =
         activePreset ? (ModulationMode_t)activePreset->modulation : gTxVfo->Modulation);
     scanBaseModulation = settings.modulationType;
 
