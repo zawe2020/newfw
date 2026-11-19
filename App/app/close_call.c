@@ -2302,8 +2302,14 @@ static void CC_Render(void)
     // Row 6 (bottom) always shows the current DynSQL capture threshold, like
     // the vendor status row: D<n>, or DYN while 50 = OFF. It shows the DSQL
     // popup form briefly while adjusted.
+    // The gate is never closer than 3 dB to the tracked noise floor: when that
+    // floor margin is what decides, show it ("-96>-86dBm"), otherwise a
+    // setting below the noise looked as if it did nothing.
+    const int effDbm = (int)(CC_GateRssi(CC_IsAirband()) >> 1) - 160;
     if (ccThrHintMs > 0)
         snprintf(line, sizeof(line), "MIN %ddBm<", (int)ccMinDbm);
+    else if (effDbm > ccMinDbm)
+        snprintf(line, sizeof(line), "%d>%ddBm", (int)ccMinDbm, effDbm);
     else
         snprintf(line, sizeof(line), "%ddBm", (int)ccMinDbm);
     UI_PrintStringSmallNormal(line, 0, 0, 6);
