@@ -795,6 +795,38 @@ static const uint32_t civList[] = {
 
 // List mode of the channel source: sweep a built-in frequency table instead
 // of the memory channels (MIL LIST). 0 = normal memory-channel scan.
+// SAT LIST: UHF SATCOM downlink transponders 243-270 MHz reported active by
+// UR4UNR "SATCOM FREQUENCY" (June 2026: Skynet 4/5, Sicral 1B/2/5B,
+// COMSATBw 1/2, UFO 2/7/10/11, FLTSATCOM 8, Intelsat 22 ...), only the
+// 25 kHz-wide ones (the 5 kHz channels are mostly digital/DAMA). FM with AFC
+// like the SATCOM scan. 10 Hz units.
+static const uint32_t satList[] = {
+    24362500u, 24380000u, 24391500u, 24422500u, 24427500u, 24497500u,
+    24520000u, 24580000u, 24585000u, 24595000u, 24670000u, 24745000u,
+    24845000u, 24875000u, 24882500u, 24940000u, 24949000u, 24953000u,
+    24980000u, 24989000u, 25009000u, 25035000u, 25070000u, 25090000u,
+    25157500u, 25160000u, 25185000u, 25195000u, 25205000u, 25215000u,
+    25220000u, 25240000u, 25245000u, 25250000u, 25255000u, 25262500u,
+    25275000u, 25330000u, 25355000u, 25360000u, 25367500u, 25372500u,
+    25382500u, 25385000u, 25395000u, 25473000u, 25477500u, 25525000u,
+    25527500u, 25535000u, 25577500u, 25685000u, 25707500u, 25714000u,
+    25715000u, 25717500u, 25719000u, 25720000u, 25725000u, 25735000u,
+    25745000u, 25750000u, 25760000u, 25770000u, 25775000u, 25777500u,
+    25822500u, 25835000u, 25845000u, 25850000u, 25865000u, 25870000u,
+    25900000u, 25905000u, 25997500u, 26007500u, 26012500u, 26017500u,
+    26025000u, 26037500u, 26045000u, 26047500u, 26052500u, 26055000u,
+    26057500u, 26062500u, 26065000u, 26090000u, 26095000u, 26110000u,
+    26120000u, 26140000u, 26157500u, 26160000u, 26162500u, 26165000u,
+    26167500u, 26170000u, 26172500u, 26177500u, 26182500u, 26185000u,
+    26187500u, 26190000u, 26192500u, 26195000u, 26197500u, 26200000u,
+    26202500u, 26357500u, 26367500u, 26372500u, 26377500u, 26380000u,
+    26382500u, 26387500u, 26392500u, 26525000u, 26532500u, 26535000u,
+    26537500u, 26545000u, 26547500u, 26555000u, 26567500u, 26585000u,
+    26675000u, 26685000u, 26697500u, 26705000u, 26715000u, 26720000u,
+    26740000u, 26757500u, 26787500u, 26795000u, 26800000u, 26805000u,
+    26810000u, 26815000u, 26825000u, 26845000u, 26972500u,
+};
+
 static const uint32_t *scanList = 0;
 static uint16_t        scanListN = 0;
 static uint32_t ChanFreq(uint16_t ch)
@@ -1345,6 +1377,7 @@ static uint8_t MinDbmContext(void)
 // layout RADIO_ConfigureChannel reads for the main screen.
 static ModulationMode_t FetchChannelModulation(uint16_t channel)
 {
+    if (scanList == satList) return MODULATION_FM;   // SAT LIST: FM
     if (scanList)                             // MIL / CIV LIST: aviation AM;
         return (ChanFreq(channel) < 10800000u) ? MODULATION_FM   // DHC low-VHF
                                                : MODULATION_AM;
@@ -2859,7 +2892,8 @@ static void ShowChannelName(uint32_t f)
         if (scanList && (airDx || airKa))
             AirModeTag(contextName, sizeof(contextName));
         else if (scanList)
-            sprintf(contextName, CivListActive() ? "CIV LIST" : "MIL LIST");
+            sprintf(contextName, scanList == satList ? "SAT LIST" :
+                                 CivListActive() ? "CIV LIST" : "MIL LIST");
         else
             SETTINGS_FetchChannelName(contextName, scanChannel);
         if (contextName[0] == 0)
@@ -2945,7 +2979,7 @@ static void DrawNums()
         // Channel scan: show the active scan list and the position within
         // the sweep instead of a meaningless first..last frequency range.
         if (scanList)
-            sprintf(String, CivListActive() ? "CIV" : "MIL");
+            sprintf(String, scanList == satList ? "SAT" : CivListActive() ? "CIV" : "MIL");
         else if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
             sprintf(String, "SL ALL");
         else
@@ -4612,6 +4646,18 @@ void APP_RunAirbandSpectrum(void)
 }
 
 // Quick Menu: the built-in MIL LIST (known military aviation frequencies).
+void APP_RunSatListSpectrum(void)
+{
+    gSetting_satcom_afc = 1;            // Doppler / off-raster: as the SATCOM scan
+    scanList  = satList;
+    scanListN = (uint16_t)ARRAY_SIZE(satList);
+    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
+    APP_RunSpectrum();
+    scanList  = 0;
+    scanListN = 0;
+    gSetting_satcom_afc = 0;
+}
+
 void APP_RunCivListSpectrum(void)
 {
     scanList  = civList;

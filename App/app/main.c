@@ -521,7 +521,7 @@ static void MAIN_Key_EXIT(bool bKeyPressed, bool bKeyHeld)
 char    gScreenLightBanner[16] = "";
 uint8_t gScreenLightBannerTicks = 0;
 
-#define QUICK_MENU_ITEMS   15
+#define QUICK_MENU_ITEMS   16
 #define QUICK_MENU_VISIBLE 6
 
 // Returns true when the user picked ADVANCED: the caller then opens the real
@@ -540,6 +540,7 @@ static bool MAIN_QuickMenu(void)
         "BAND SCAN",
         "RANGE SCAN",
         "SATCOM SCAN",
+        "SAT LIST",
         "CLOSE CALL",
         "A/B SWITCH",
         "FM RADIO",
@@ -663,20 +664,23 @@ static bool MAIN_QuickMenu(void)
             APP_RunSatcomSpectrum();
             break;
         case 4:
+            APP_RunSatListSpectrum();
+            break;
+        case 5:
 #ifdef ENABLE_CLOSE_CALL
             APP_RunCloseCall();
 #endif
             break;
-        case 5:
+        case 6:
             gVfoConfigureMode = VFO_CONFIGURE;
             COMMON_SwitchVFOs();
             break;
-        case 6:
+        case 7:
 #ifdef ENABLE_FMRADIO
             ACTION_FM();
 #endif
             break;
-        case 7:
+        case 8:
             if (gBackLight)
                 ACTION_BackLight();
             else
