@@ -331,6 +331,18 @@ static uint8_t listenLowCount = 0;
 #define LISTEN_QUIET_TICKS    31   // x 320 ms = ~10 s
 static uint16_t lsnMin = 0, lsnMax = 0;
 static uint8_t  lsnQuietTicks = 0;
+// AM "carrier gone": an AM transmitter keeps its carrier up for the whole
+// transmission (also between words), so when the level falls back to the
+// noise floor this channel had before the lock, the transmission is over.
+// Release after LISTEN_GONE_TICKS such reads (~0.65 s) - also in DX and
+// whatever the gate: the gate-relative release below could hang on noise
+// that hovered around "gate - 2 dB" (one higher read reset its count).
+// Opening needs >= floor + 5 dB, release <= floor + 3 dB: 2 dB hysteresis.
+#define LISTEN_GONE_MARGIN 6   // raw (0.5 dB): 3 dB over the floor
+#define LISTEN_GONE_TICKS  2
+static uint16_t lsnFloor = 0;          // the channel's noise floor at lock
+static uint8_t  lsnGoneTicks = 0;
+static uint16_t ScanFloorBase();
 // DMR / TDMA digital detector (FM): the carrier is keyed in 30 ms bursts, so
 // the level read every 20 ms jumps ~2 of every 3 samples; analog voice is
 // steady. Sampled only during the first 0.5 s of a lock (25 reads), then
@@ -2249,6 +2261,8 @@ static void ToggleRX(bool on)
         lsnMin = 0xFFFF;
         lsnMax = 0;
         lsnQuietTicks = 0;
+        lsnFloor = ScanFloorBase();
+        lsnGoneTicks = 0;
         steadyMin = 0xFFFF;
         steadyMax = 0;
         steadyCount = 0;
@@ -4864,6 +4878,15 @@ static void UpdateListening()
             lsnQuietTicks = 0;
     }
 
+    // AM carrier gone: back at this channel's noise floor (see LISTEN_GONE_*)
+    if (settings.modulationType == MODULATION_AM && lsnFloor != 0 &&
+        scanInfo.rssi <= (uint16_t)(lsnFloor + LISTEN_GONE_MARGIN))
+    {
+        if (lsnGoneTicks < 255) lsnGoneTicks++;
+    }
+    else
+        lsnGoneTicks = 0;
+
     bool keepListening = monitorMode;
     bool noiseRelease = false;
     if (!keepListening)
@@ -4883,6 +4906,11 @@ static void UpdateListening()
             }
             noiseHighCount = 0;     // sustained static: release below
             noiseRelease = true;
+        }
+        else if (lsnGoneTicks >= LISTEN_GONE_TICKS)
+        {
+            listenLowCount = 0;     // AM transmission over: carrier gone
+            keepListening = false;
         }
         else if (abruptDrop)
         {
