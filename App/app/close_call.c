@@ -127,7 +127,9 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 // detector, so when AIR stays quiet for a while the receiver is stepped
 // across the band on the wide AM filter at max gain and anything above the
 // tracked noise floor is handed to the normal verify/centre/lock path.
-#define CC_AIR_SWEEP_STEP       250u    // 25 kHz step (10 Hz units)
+#define CC_AIR_SWEEP_STEP       2500u   // 25 kHz step (10 Hz units). Was 250u =
+                                        // 2.5 kHz: 7601 steps, ~25 s per pass
+                                        // instead of the intended ~2.5 s (761)
 #define CC_AIR_SWEEP_SETTLE_US  3000    // settle after the retune before the RSSI read
                                         // (the spectrum default scan delay is 3.2 ms)
 #define CC_AIR_SWEEP_CHUNK      24u     // steps per loop pass (keys stay alive)
@@ -1305,9 +1307,27 @@ static uint32_t ccAirSweepNext     = 0;
 static uint32_t ccAirSweepBestF    = 0;
 static uint16_t ccAirSweepBestRssi = 0;
 static uint16_t ccAirSweepQuietMs  = 0;
+// Round robin: a pass ends at its first hit, and every pass used to restart
+// at 118.000 - so a busy (or marginal, verify-failing) channel low in the
+// band was re-found every pass and everything above it was never reached.
+// Each pass now starts right after the previous hit and wraps around, so it
+// still covers the whole band once.
+static uint32_t ccAirSweepResume   = 0;     // first channel of the next pass
+static uint16_t ccAirSweepLeft     = 0;     // channels left in this pass
+
+// A SKIPped carrier (1 kHz tolerance, like the counter path).
+static bool CC_IsSkipped(uint32_t f)
+{
+    if (ccSkipFreq == 0) return false;
+    const int32_t d = (int32_t)f - (int32_t)ccSkipFreq;
+    return (d < 0 ? -d : d) <= (int32_t)CC_CONSISTENT_TOL;
+}
 
 static bool CC_AirSweepTick(void)
 {
+    const uint32_t lo = ccPresets[CC_PRESET_AIR].start;
+    const uint32_t hi = ccPresets[CC_PRESET_AIR].stop;
+
     if (!ccAirSweeping) {
         // AIR: the counter rarely sees weak aircraft (-90..-110 dBm), so the
         // RSSI sweep IS the scanner here: run back-to-back, without waiting
@@ -1320,7 +1340,9 @@ static bool CC_AirSweepTick(void)
         // Start a pass: park the counter, configure the airband RX chain.
         ccAirSweeping      = true;
         ccAirSweepQuietMs  = CC_AIR_SWEEP_QUIET_MS;
-        ccAirSweepNext     = ccPresets[CC_PRESET_AIR].start;
+        ccAirSweepNext     = (ccAirSweepResume >= lo && ccAirSweepResume <= hi)
+                                 ? ccAirSweepResume : lo;
+        ccAirSweepLeft     = (uint16_t)((hi - lo) / CC_AIR_SWEEP_STEP + 1u);
         ccAirSweepBestF    = 0;
         ccAirSweepBestRssi = 0;
         BK4819_SetFrequencyScan(false);
@@ -1331,7 +1353,7 @@ static bool CC_AirSweepTick(void)
     }
 
     for (uint8_t n = 0; n < CC_AIR_SWEEP_CHUNK; n++) {
-        if (ccAirSweepNext > ccPresets[CC_PRESET_AIR].stop) {
+        if (ccAirSweepLeft == 0) {
             // Pass finished: hand the strongest candidate to the normal path.
             ccAirSweeping = false;
             if (ccAirSweepBestF != 0) {
@@ -1339,17 +1361,27 @@ static bool CC_AirSweepTick(void)
                 if (ccDiscoveryView == 0) CC_Discover(f, ccAirSweepBestRssi);
                 uint16_t probe = CC_ProbeRssi(f);
                 // centre on the 8.33 kHz channel: 2 of 3 sit 8.33 kHz off
-                // the 25 kHz sweep raster
+                // the 25 kHz sweep raster. Blocked / SKIPped neighbours are
+                // measured too: when one of them is the strongest, this
+                // raster point only hears that carrier (wide filter) - drop
+                // it. (They used to be left out, so the raster point locked
+                // and played the blocked/skipped carrier anyway.)
                 {
                     uint32_t bf = f;
                     uint16_t br = probe;
                     for (int8_t d = -1; d <= 1; d += 2) {
                         const uint32_t fk = (uint32_t)((int32_t)f + d * 833);
-                        if (CC_IsBlocked(fk)) continue;
                         const uint16_t rk = CC_SpecMeasure(fk, 10000u, 3);
                         if (rk >= (uint16_t)(br + 4u)) { br = rk; bf = fk; }
                     }
                     if (bf != f) { f = bf; probe = br; }
+                    if (CC_IsBlocked(f) || CC_IsSkipped(f)) {
+                        if (CC_IsSkipped(f) && ccSkipMs < CC_SKIP_QUIET_MS)
+                            ccSkipMs = CC_SKIP_QUIET_MS;   // still on: keep its skip
+                        ccCooldownMs  = CC_VERIFY_COOLDOWN_MS;
+                        ccLastHitFreq = 0;
+                        return true;
+                    }
                     CC_Retune(f);
                     SYSTICK_DelayUs(5000);
                 }
@@ -1367,21 +1399,25 @@ static bool CC_AirSweepTick(void)
             }
             return true;
         }
-        CC_Retune(ccAirSweepNext);
+        const uint32_t fNow = ccAirSweepNext;
+        ccAirSweepLeft--;
+        ccAirSweepNext += CC_AIR_SWEEP_STEP;
+        if (ccAirSweepNext > hi) ccAirSweepNext = lo;      // wrap around
+        if (CC_IsBlocked(fNow)) continue;                  // (data link, spurs ...)
+        CC_Retune(fNow);
         SYSTICK_DelayUs(CC_AIR_SWEEP_SETTLE_US);
         const uint16_t r = BK4819_GetRSSI();
         CC_AirFloorFeed(r);
         if (ccAirFloor > 0 && r >= CC_GateRssi(true) &&
-            r > ccAirSweepBestRssi && !CC_IsBlocked(ccAirSweepNext) &&
-            !(ccSkipFreq != 0 && ccAirSweepNext == ccSkipFreq)) {
+            r > ccAirSweepBestRssi && !CC_IsSkipped(fNow)) {
             ccAirSweepBestRssi = r;
-            ccAirSweepBestF    = ccAirSweepNext;
+            ccAirSweepBestF    = fNow;
             // act now instead of at the end of the ~3 s pass: the next
-            // iteration hands this channel to the verify/lock path
-            ccAirSweepNext = ccPresets[CC_PRESET_AIR].stop + CC_AIR_SWEEP_STEP;
-            continue;
+            // iteration hands this channel to the verify/lock path; the
+            // pass after that starts on the next channel
+            ccAirSweepLeft   = 0;
+            ccAirSweepResume = ccAirSweepNext;
         }
-        ccAirSweepNext += CC_AIR_SWEEP_STEP;
     }
     return true;
 }
@@ -1429,6 +1465,15 @@ static uint16_t CC_SpecMeasure(uint32_t f, uint32_t settleUs, uint8_t n)
     return (uint16_t)(sum / n);
 }
 
+// Offset of channel k from the centre, 10 Hz units: airband on the exact
+// 8.33 kHz grid (k * 25 kHz / 3; k * 833 drifted 200 Hz off at +-500 kHz,
+// beyond CC_SnapToRaster's reach, so far locks/logs read e.g. 118.50020),
+// FM on 12.5 kHz.
+static int32_t CC_RasterOffset(int k, bool air)
+{
+    return air ? (int32_t)k * 2500 / 3 : (int32_t)k * 1250;
+}
+
 static void CC_AdjustThreshold(int8_t dir);
 static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
 {
@@ -1442,7 +1487,7 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
     ccPeakBusy   = true;
     ccPeakProbeF = f;
     ccSeenFreq   = f;          // big digits show the capture while searching
-    ccSpecLo     = (uint32_t)((int32_t)c - half * (int32_t)step);
+    ccSpecLo     = (uint32_t)((int32_t)c + CC_RasterOffset(-half, air));
     ccSpecStep   = step;
     ccSpecTotal  = (uint8_t)(2 * half + 1);
     ccSpecN      = 0;
@@ -1451,7 +1496,7 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
     CC_Render();
 
     for (int k = -half; k <= half; k++) {
-        const uint32_t fk = (uint32_t)((int32_t)c + k * (int32_t)step);
+        const uint32_t fk = (uint32_t)((int32_t)c + CC_RasterOffset(k, air));
         uint16_t r = 0;
         // Blocked / skipped channels ARE measured: if one of them is the top
         // of the hump, the capture is just its leakage (caller drops it).
