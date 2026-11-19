@@ -879,6 +879,36 @@ void ClearSettings(void)
 #endif
 }
 
+// Settings changed with the keys (minimum dBm, graph top, step, filter,
+// steps) are written to flash ~1 s after the last change, so a held key does
+// not rewrite it every step. They used to be saved only when the scan was
+// left with EXIT: switching the radio off inside a scan lost them (the
+// minimum dBm was back at -115 at the next power-on).
+#define SPEC_SAVE_DELAY_TICKS 100u      // 10 ms systick: 1 s
+static bool     specSaveDirty = false;
+static uint32_t specSaveAt    = 0;
+
+static void RequestSpecSave(void)
+{
+    specSaveDirty = true;
+    specSaveAt    = gGlobalSysTickCounter + SPEC_SAVE_DELAY_TICKS;
+}
+
+static void SpecSaveNow(void)
+{
+    specSaveDirty = false;
+#ifdef ENABLE_FEAT_F4HWN_SPECTRUM
+    SaveSettings();
+#endif
+    SPECTRUM_SaveParams();              // the minimum-dBm values (CC record)
+}
+
+static void SpecSaveIfDue(void)
+{
+    if (specSaveDirty && (int32_t)(gGlobalSysTickCounter - specSaveAt) >= 0)
+        SpecSaveNow();
+}
+
 static uint8_t DBm2S(int dbm)
 {
     uint8_t i = 0;
@@ -2109,6 +2139,7 @@ static void ClampRssiTriggerLevel()
 
 static void UpdateDbMax(bool inc)
 {
+    RequestSpecSave();
     settings.dbMax = clamp(settings.dbMax + (inc ? 5 : -5),
                            settings.dbMin + 10, 10);
     ClampRssiTriggerLevel();
@@ -2121,6 +2152,7 @@ static void UpdateDbMax(bool inc)
 
 static void UpdateRssiTriggerLevel(bool inc)
 {
+    RequestSpecSave();
     // KA52M DynSQL adjust (shared with Close Call): steps of 1 up to 20,
     // 5 above; 50 = OFF (DYN) wraps both ways. Persisted on exit.
     SPECTRUM_AdjustMinDbm(MinDbmContext(), inc ? 1 : -1);
@@ -2134,6 +2166,7 @@ static void UpdateRssiTriggerLevel(bool inc)
 
 static void UpdateScanStep(bool inc)
 {
+    RequestSpecSave();
     if (inc)
     {
         settings.scanStepIndex = settings.scanStepIndex != S_STEP_100_0kHz ? settings.scanStepIndex + 1 : 0;
@@ -2257,6 +2290,7 @@ static void ToggleModulation()
 
 static void ToggleListeningBW()
 {
+    RequestSpecSave();
     if (settings.listenBw == BK4819_FILTER_BW_NARROWER)
     {
         settings.listenBw = BK4819_FILTER_BW_WIDE;
@@ -2285,6 +2319,7 @@ static void ToggleBacklight()
 
 static void ToggleStepsCount()
 {
+    RequestSpecSave();
     if (settings.stepsCount == STEPS_128)
     {
         settings.stepsCount = STEPS_16;
@@ -3148,11 +3183,9 @@ static void OnKeyDown(uint8_t key) {
             menuState = 0;
             break;
         }
-#ifdef ENABLE_FEAT_F4HWN_SPECTRUM
-        SaveSettings();
-#endif
-        // Persist the shared DynSQL D (Close Call reads the same record).
-        SPECTRUM_SaveParams();
+        // Persist the spectrum settings and the minimum-dBm values (the
+        // shared Close Call record).
+        SpecSaveNow();
 #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
         gEeprom.CURRENT_STATE = 0;
         SETTINGS_WriteCurrentState();
@@ -4234,6 +4267,7 @@ static void UpdateListening()
 
 static void Tick()
 {
+    SpecSaveIfDue();                // key changes: written ~1 s later
 #ifdef ENABLE_FEAT_F4HWN_K5VIEWER
     // Parse incoming packets on every tick so serial keys are never missed,
     // regardless of whether the screen needs redrawing.
