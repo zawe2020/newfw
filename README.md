@@ -8,15 +8,20 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   RSSI sweep for the airband (AIR preset), a ±500 kHz peak search per
   capture, digital (DMR/TDMA) detection, tone display/tone squelch and a
   capture log.
-- **Spectrum scans** (Quick Menu): AIRBAND SCAN (118–136.675 MHz AM, key 1 =
-  DX, key 6 = NORM / KA / KAF receive settings), MIL AIR SCAN (225–400 MHz
-  AM), MIL LIST (built-in military aviation frequency table), PMR446, UHF
-  survey, SATCOM, plus range / memory-channel / band scans. Key 7 sets the
-  scan speed.
+- **Spectrum scans** (Quick Menu): AIRBAND SCAN (118–136.675 MHz AM), MIL
+  AIR SCAN (225–400 MHz AM), MIL LIST (built-in military aviation frequency
+  table), PMR446, UHF survey, SATCOM, plus range / memory-channel / band
+  scans. Key 7 sets the scan speed; STAR/F the minimum dBm.
+- **Aviation scans** (AIRBAND, MIL AIR, MIL LIST):
+  - key 1 = DX: opens 6 dB lower, accepts a less steady level, holds longer;
+  - key 6 = listen setting NORM (chip AGC) > KA (KA-52M V8 AGC tables) >
+    KAF (fixed max gain) > AMF (the software AM gain servo);
+  - civil airband locks are centred on their 8.33 kHz channel;
+  - the airband has its own minimum dBm (shown as `A-115`), and the
+    spectrum's dBm scale no longer depends on the band the VFO is on.
 - **AM**: the main screen uses the software AM gain servo (`ENABLE_AM_FIX`,
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
-  servo during airband locks. The spectrum scans listen with the chip AGC
-  (AIRBAND SCAN key 6: KA = KA-52M V8 AGC tables, KAF = fixed max gain).
+  servo during airband locks.
 - Blocked everywhere: the radio's own spurs (24/26 MHz harmonics), the
   airband data link (ACARS 131.525/131.550/131.725/131.825, VDL
   136.700–136.975) and C2000/TETRA (380–385, 390–395 MHz), plus the user's

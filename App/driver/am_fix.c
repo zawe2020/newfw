@@ -111,7 +111,7 @@ void AM_fix_mute_audio(bool mute)
 
 // Rolling noise-floor tracking + RSSI-gated mute for weak/far AM audio.
 // rssiNorm is gain-normalised (see AM_Fix_Process).
-static void AM_fix_noise_gate(uint16_t rssiNorm)
+static void AM_fix_noise_gate(uint16_t rssiNorm, uint8_t ticks)
 {
     // SQL 0 = squelch off: never mute (user wants to hear everything)
     if (gEeprom.SQUELCH_LEVEL == 0) {
@@ -124,7 +124,7 @@ static void AM_fix_noise_gate(uint16_t rssiNorm)
     // slowly, so a long transmission (ATIS, long ATC call) can never become
     // the "floor" and get muted halfway through.
     if (rssiNorm < winMin) winMin = rssiNorm;
-    if (winCount == 0 || --winCount == 0) {
+    if (winCount <= ticks) {
         if (winMin != 0xFFFF) {
             if (noiseFloor == 0 || winMin <= noiseFloor)
                 noiseFloor = winMin;
@@ -134,6 +134,8 @@ static void AM_fix_noise_gate(uint16_t rssiNorm)
         }
         winMin   = 0xFFFF;
         winCount = 200;
+    } else {
+        winCount = (uint8_t)(winCount - ticks);
     }
 
     const int16_t absOpen  = AM_gate_abs_open();
@@ -154,7 +156,7 @@ static void AM_fix_noise_gate(uint16_t rssiNorm)
     } else {
         if (r >= closeLvl) {
             gateTicks = 0;              // carrier present: stay open
-        } else if (++gateTicks >= AM_GATE_HOLD_TICKS) {
+        } else if ((gateTicks = (int16_t)(gateTicks + ticks)) >= AM_GATE_HOLD_TICKS) {
             gateTicks = 0;
             AM_fix_mute_audio(true);
         }
@@ -212,7 +214,13 @@ void AM_Fix_10ms(void)
 // blocking loop never reaches APP_TimeSlice10ms and does not drive gRxVfo.
 void AM_Fix_Process(uint32_t freq)
 {
+    AM_Fix_ProcessTicks(freq, 1, true);
+}
+
+void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
+{
     if (!enabled) return;
+    if (ticks == 0) ticks = 1;
 
     if (freq != lastFreq) {
         lastFreq = freq;
@@ -228,7 +236,7 @@ void AM_Fix_Process(uint32_t freq)
     uint16_t rssi = (prev_rssi > 0) ? (uint16_t)((prev_rssi + new_rssi) / 2) : new_rssi;
     prev_rssi = new_rssi;
 
-    if (hold_counter > 0) hold_counter--;
+    hold_counter = (hold_counter > ticks) ? (uint16_t)(hold_counter - ticks) : 0;
 
     int16_t diff_dB = ((int16_t)rssi - DESIRED_RSSI) / 2;
 
@@ -281,5 +289,6 @@ void AM_Fix_Process(uint32_t freq)
     int32_t norm = (int32_t)rssi - (int32_t)currentGain * 2;
     if (norm < 0)   norm = 0;
     if (norm > 511) norm = 511;
-    AM_fix_noise_gate((uint16_t)norm);
+    if (gate)
+        AM_fix_noise_gate((uint16_t)norm, ticks);
 }

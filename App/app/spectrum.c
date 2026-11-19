@@ -403,7 +403,9 @@ static bool graphWarmup = false; // hide the graph until the first sweep settles
 // Per-position noise bins for the channel sweep (position = i & 127): each
 // channel is gated against its OWN noise instead of the average of the whole
 // list, so empty/static channels stop opening 24/7 at a low D.
-#define CHAN_FLOOR_SLOTS 128
+// 136 slots: MIL LIST has 132 entries; with 128 its first and last four
+// shared a bin (VHF 120-122 MHz with UHF 398-400 MHz noise).
+#define CHAN_FLOOR_SLOTS 136
 static uint16_t chanFloorSlots[CHAN_FLOOR_SLOTS];
 
 enum
@@ -530,33 +532,60 @@ static bool    zoomActive = false;   // survey zoom running: full proven wait
 static uint32_t zoomDoneLo[6], zoomDoneHi[6];
 static uint8_t  zoomDoneN = 0;
 
-// AIRBAND SCAN "DX" (key 1): reach further. Opens 6 dB below the user's
-// minimum dBm and holds a fading carrier ~3 s instead of ~1.3 s before
+// Aviation scans (AIRBAND SCAN, MIL AIR SCAN, MIL LIST) share two extras.
+// "DX" (key 1): reach further. Opens 6 dB below the user's minimum dBm,
+// accepts a less steady level when confirming the open (weak, fading
+// aircraft) and holds a fading carrier ~3 s instead of ~1.3 s before
 // resuming the sweep. Kept until power off; shown as "DX" on the status row.
 #define AIR_DX_DB          6
 #define AIR_DX_RELEASE_LOW 10
 static bool airDx = false;
-// AIRBAND SCAN "KA" (key 6): listen with the KA-52M V8 AM receive settings
-// (read from that firmware's AM mode setup): AM gain tables REG_10..13 =
-// 007A/027B/037B/03BE, REG_14 = 0, AGC thresholds REG_49 = 0x1920 (engage
-// from ~32/50 dB instead of 66/84), REG_7B = 0x8420, chip AGC on, and the
-// normal IF (REG_3D = 0x2AAB) instead of zero-IF. Applied for the listen
-// only; the sweep keeps its own settings. Kept until power off.
-// Key 6 cycles: 0 NORM, 1 KA (V8 AGC, above), 2 KAF = the older KA-52M
-// source (github igimalek/FW-KA52M-K1-K5V3): its airband listen runs the
-// chip AGC OFF at fixed maximum gain (REG_13 0x03DF via the AM-fix path,
-// which the spectrum never services), its stock tables REG_14 0x0210,
-// REG_49 0x2AB2, REG_7B 0x73DC, and the normal IF REG_3D 0x2AAB.
+// Key 6 cycles the AM receive settings used while listening (the sweep keeps
+// its own). Kept until power off, shown on the status row:
+//   0 NORM - chip AGC with the normal tables (the proven default)
+//   1 KA   - KA-52M V8 AM setup: tables REG_10..13 = 007A/027B/037B/03BE,
+//            REG_14 = 0, AGC thresholds REG_49 = 0x1920 (engage from ~32/50
+//            dB instead of 66/84), REG_7B = 0x8420, chip AGC on, normal IF
+//            (REG_3D = 0x2AAB) instead of zero-IF
+//   2 KAF  - the older KA-52M source (github igimalek/FW-KA52M-K1-K5V3):
+//            chip AGC OFF at fixed maximum gain (REG_13 0x03DF), its stock
+//            tables REG_14 0x0210, REG_49 0x2AB2, REG_7B 0x73DC, normal IF
+//   3 AMF  - the main screen's software AM servo (am_fix): chip AGC off, the
+//            servo steers REG_13 every 10 ms to keep the AM detector just
+//            below clipping (no distortion on strong aircraft, full gain on
+//            weak ones). Its noise gate stays off: the scan has its squelch.
+#define AIR_MODE_KA   1
+#define AIR_MODE_KAF  2
+#define AIR_MODE_AMF  3
+#define AIR_MODES     4
 static uint8_t airKa = 0;
 static bool airKaApplied = false;
+static uint32_t amfLastTick = 0;
+static bool AviationScan(void);           // defined with the MIL LIST table
 static bool AirDxOn(void)
 {
-    return airDx && activePreset == &presetAirband;
+    return airDx && AviationScan();
+}
+
+static bool AmfActive(void)
+{
+    return airKaApplied && airKa == AIR_MODE_AMF && isListening;
 }
 
 static void AirKaApply(void)
 {
-    if (airKa == 2)
+    if (airKa == AIR_MODE_AMF)
+    {
+        BK4819_SetAGC(false);           // fixed index 3 = REG_13, servo-driven
+        BK4819_InitAGC(MODULATION_AM);
+        AM_fix_enable(true);
+        AM_fix_reset();                 // start at full gain, attack on strong
+        AM_fix_apply_gain();
+        amfLastTick = gGlobalSysTickCounter;
+        airKaApplied = true;
+        return;
+    }
+    if (airKa == AIR_MODE_KAF)
     {
         BK4819_WriteRegister(BK4819_REG_10, 0x0318);
         BK4819_WriteRegister(BK4819_REG_11, 0x033A);
@@ -589,6 +618,39 @@ static void AirKaRestore(void)
     RADIO_InvalidateAGC();          // next RADIO_SetupAGC rewrites the tables
     BK4819_WriteRegister(BK4819_REG_3D,
                          settings.modulationType == MODULATION_AM ? 0 : 0x2AAB);
+}
+
+// AMF: run the servo on the 10 ms systick while listening (called every
+// tick; does nothing between systick steps).
+static void AmfService(void)
+{
+    if (!AmfActive() || settings.modulationType != MODULATION_AM)
+        return;
+    const uint32_t now = gGlobalSysTickCounter;
+    if (now == amfLastTick)
+        return;
+    const uint32_t dt = now - amfLastTick;
+    amfLastTick = now;
+    AM_Fix_ProcessTicks(fMeasure, (uint8_t)(dt > 10u ? 10u : dt), false);
+}
+
+// AMF readings are regulated by the servo (a strong carrier reads ~-89 dBm
+// whatever its level): refer them back to full gain, the sweep's scale.
+static uint16_t AmfNormalize(uint16_t rssi)
+{
+    int32_t v = (int32_t)rssi - (int32_t)AM_fix_GetGain_dB() * 2;
+    if (v < 0)   v = 0;
+    if (v > 511) v = 511;
+    return (uint16_t)v;
+}
+
+// Status-row tag of an aviation scan with DX / a listen mode on, e.g.
+// "AIR DX KA", "MIL AMF".
+static void AirModeTag(char *buf, size_t len)
+{
+    static const char *const modeName[AIR_MODES] = {"", " KA", " KAF", " AMF"};
+    snprintf(buf, len, "%s%s%s", activePreset == &presetAirband ? "AIR" : "MIL",
+             airDx ? " DX" : "", modeName[airKa % AIR_MODES]);
 }
 
 // Listen filter. AIR DX listens through the narrower RF filter (12.5k mode,
@@ -685,6 +747,13 @@ static uint32_t ChanFreq(uint16_t ch)
     return SETTINGS_FetchChannelFrequency(ch);
 }
 static uint16_t scanChannelLast = 0;
+
+// Aviation AM scans: the DX / key-6 listen modes apply here.
+static bool AviationScan(void)
+{
+    return activePreset == &presetAirband || activePreset == &presetMil ||
+           scanList == milList;
+}
 static uint32_t scanChannelFirstF = 0;
 static uint32_t scanChannelLastF = 0;
 static uint16_t scanChannelCount = 0;
@@ -824,9 +893,20 @@ static uint8_t DBm2S(int dbm)
     return i;
 }
 
+// The spectrum's dBm scale (capture gate, graph scale, readouts) used the
+// correction of the VFO's band (gRxVfo->Band) instead of anything related to
+// the scan: the same setting meant a gate up to 19 dB apart (airband -25 vs
+// UHF -6 dB by default) depending on where the VFO happened to be tuned. It
+// now always uses one reference, the 400-470 MHz band - the scale all scans
+// were tuned on with the VFO on UHF/PMR. The airband has its own setting.
+static int SpecCorr(void)
+{
+    return dBmCorrTable[BAND6_400MHz];
+}
+
 static int Rssi2DBm(uint16_t rssi)
 {
-    return (rssi / 2) - 160 + dBmCorrTable[gRxVfo->Band];
+    return (rssi / 2) - 160 + SpecCorr();
 }
 
 static uint16_t GetRegMenuValue(uint8_t st)
@@ -1148,6 +1228,18 @@ uint32_t GetFEnd()
     return currentFreq + GetBW();
 }
 
+// Which minimum-dBm setting applies: channel scans keep theirs, a sweep that
+// lies entirely inside the civil airband (AIRBAND SCAN, a range/band scan of
+// 108-137 MHz) uses the airband setting, everything else the band setting.
+static uint8_t MinDbmContext(void)
+{
+    if (scanSource == SCAN_SRC_CHANNELS)
+        return SPEC_CTX_CHANNELS;
+    if (GetFStart() >= 10800000u && GetFEnd() <= 13700000u)
+        return SPEC_CTX_AIR;
+    return SPEC_CTX_BAND;
+}
+
 // Modulation stored in a memory channel record: byte 11 high nibble, the same
 // layout RADIO_ConfigureChannel reads for the main screen.
 static ModulationMode_t FetchChannelModulation(uint16_t channel)
@@ -1218,7 +1310,8 @@ static void TuneToPeak()
 
     SetF(scanInfo.f);
 
-    if (airKa && activePreset == &presetAirband && isListening)
+    if (airKa && AviationScan() && isListening &&
+        settings.modulationType == MODULATION_AM)
         AirKaApply();
 }
 
@@ -1288,17 +1381,99 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     // UHF/SATCOM: the zoom already proved a carrier (+6 dB over the zoom's
     // median, full settle wait); a weak/far FM signal fluctuates more than
     // 2 dB over 60 ms, which made the strict check reject real stations.
-    return (hi - lo) <= (IsSurveyPreset() ? 12 : 4);
+    // Aviation DX: a weak, far aircraft fades and flutters by more than 2 dB
+    // over 60 ms - allow 4 dB there (DX is the "reach further" mode).
+    return (hi - lo) <= (IsSurveyPreset() ? 12 : AirDxOn() ? 8 : 4);
+}
+
+// Forget the sweep's current peak (and its sweep maximum), so the next
+// phases / the return half-sweep can open on another carrier.
+static void ForgetPeak(void)
+{
+    ResetPeak();
+    scanInfo.rssiMax = 0;
+    scanInfo.fPeak   = 0;
+    scanInfo.iPeak   = 0;
+}
+
+// Civil airband 8.33 kHz centring. The airband scan sweeps a 25 kHz raster,
+// but 2 of 3 European 8.33 kHz channels sit 8.33 kHz off it: listening on
+// the raster point puts the carrier at the edge of the filter (weak,
+// distorted audio). V0.0.67-0.0.86 compared the raster point with
+// +-8.33 kHz from single reads and moved on a 2 dB difference - ordinary
+// level fluctuation could park the lock next to the real channel. Now:
+// two rounds (opposite order) of 4 averaged reads each, under the narrow
+// filter (5.5 kHz: a carrier 8.33 kHz off falls outside it), and a
+// neighbour wins only when it is >= 2 dB stronger in BOTH rounds and
+// >= 3 dB on average. Blocked neighbours are measured too: when one wins,
+// this raster point only hears that carrier and the open is dropped.
+#define CENTRE_READS     4
+#define CENTRE_SETTLE_MS 6
+#define CENTRE_ROUND     4      // raw (0.5 dB): 2 dB per round
+#define CENTRE_MOVE      6      // raw: 3 dB average
+
+static bool Needs833Centring(void)
+{
+    return scanSource != SCAN_SRC_CHANNELS && !IsSurveyPreset() &&
+           scanInfo.scanStep >= 2500u &&
+           peak.f >= 11800000u && peak.f <= 13700000u;
+}
+
+static uint16_t CentreRead(uint32_t f)
+{
+    SetF(f);
+    SYSTEM_DelayMs(CENTRE_SETTLE_MS);
+    uint32_t sum = 0;
+    for (uint8_t k = 0; k < CENTRE_READS; k++)
+    {
+        if (k)
+            SYSTICK_DelayUs(1500);
+        sum += BK4819_GetRSSI();
+    }
+    return (uint16_t)(sum / CENTRE_READS);
+}
+
+// The frequency to lock, or 0 when the strongest is a blocked carrier.
+static uint32_t CentreOn833(uint32_t f)
+{
+    static const uint8_t order[2][3] = {{0, 1, 2}, {2, 1, 0}};
+    const uint32_t cand[3] = {f, f - 833u, f + 833u};
+    uint32_t sum[3]  = {0, 0, 0};
+    uint8_t  wins[3] = {0, 0, 0};
+
+    BK4819_WriteRegister(BK4819_REG_43, listenBWRegValues[BK4819_FILTER_BW_NARROW]);
+    for (uint8_t round = 0; round < 2; round++)
+    {
+        uint16_t r[3];
+        for (uint8_t j = 0; j < 3; j++)
+        {
+            const uint8_t k = order[round][j];
+            r[k] = CentreRead(cand[k]);
+            sum[k] += r[k];
+        }
+        for (uint8_t k = 1; k < 3; k++)
+            if (r[k] >= (uint16_t)(r[0] + CENTRE_ROUND))
+                wins[k]++;
+    }
+    BK4819_WriteRegister(BK4819_REG_43, GetBWRegValueForScan());
+
+    uint8_t best = 0;
+    for (uint8_t k = 1; k < 3; k++)
+        if (wins[k] == 2 && sum[k] >= sum[0] + 2u * CENTRE_MOVE && sum[k] > sum[best])
+            best = k;
+    if (best && IsBlacklistedFreq(cand[best]))
+        return 0;
+    return cand[best];
 }
 
 // Open on the sweep's peak if it is over the gate and passes the open
-// confirmation. A carrier that fails the confirmation (level not stable)
-// used to stay the sweep's peak, so every weaker carrier later in the sweep
-// was ignored - for up to ~1.4 sweeps (peak.t limit) - while the failing one
-// was re-confirmed (60 ms) at every phase end. Give it one retry (a weak,
-// fading voice carrier may pass the next time); after a second failure in a
-// row forget it for this sweep, so the next phases / the return half-sweep
-// can open on something else. (Survey zooms keep their own handling.)
+// confirmation (civil airband: then centred on its 8.33 kHz channel). A
+// carrier that fails the confirmation (level not stable) used to stay the
+// sweep's peak, so every weaker carrier later in the sweep was ignored - for
+// up to ~1.4 sweeps (peak.t limit) - while the failing one was re-confirmed
+// (60 ms) at every phase end. Give it one retry (a weak, fading voice
+// carrier may pass the next time); after a second failure in a row forget
+// it for this sweep. (Survey zooms keep their own handling.)
 static uint32_t confirmFailF = 0;
 
 static bool TryOpenPeak(void)
@@ -1307,6 +1482,16 @@ static bool TryOpenPeak(void)
         return false;
     if (ConfirmPeakOpen(GetOpenLevel()))
     {
+        if (Needs833Centring())
+        {
+            const uint32_t f = CentreOn833(peak.f);
+            if (f == 0)
+            {
+                ForgetPeak();           // a blocked carrier next door
+                return false;
+            }
+            peak.f = f;
+        }
         confirmFailF = 0;
         return true;
     }
@@ -1315,10 +1500,7 @@ static bool TryOpenPeak(void)
         if (confirmFailF && AbsDiff(peak.f, confirmFailF) <= 100u)
         {
             confirmFailF = 0;
-            ResetPeak();
-            scanInfo.rssiMax = 0;
-            scanInfo.fPeak   = 0;
-            scanInfo.iPeak   = 0;
+            ForgetPeak();
         }
         else
             confirmFailF = peak.f;
@@ -1674,7 +1856,7 @@ static uint16_t ScanFloorBase()
 {
     if (scanSource == SCAN_SRC_CHANNELS)
     {
-        const uint16_t bin = chanFloorSlots[peak.i & (CHAN_FLOOR_SLOTS - 1)];
+        const uint16_t bin = chanFloorSlots[peak.i % CHAN_FLOOR_SLOTS];
         if (bin != 0)
             return bin;
     }
@@ -1689,10 +1871,10 @@ static uint16_t ComputeTriggerLevel()
     const uint16_t base = ScanFloorBase();
     if (base == 0)
         return RSSI_MAX_VALUE;
-    int16_t minDbm = SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS);
+    int16_t minDbm = SPECTRUM_GetMinDbm(MinDbmContext());
     if (AirDxOn())
         minDbm = (int16_t)(minDbm - AIR_DX_DB);
-    return SPECTRUM_GateRaw(minDbm, dBmCorrTable[gRxVfo->Band], base);
+    return SPECTRUM_GateRaw(minDbm, SpecCorr(), base);
 }
 
 static void AutoTriggerLevel()
@@ -1778,10 +1960,12 @@ static void SetRssiHistory(uint16_t idx, uint16_t rssi)
 
 static void Measure()
 {
-    uint16_t rssi = scanInfo.rssi =
-        GetRssi();   // proven path. The egzumer glitch==255 shortcut was
+    uint16_t rssi = GetRssi();   // proven path. The egzumer glitch==255 shortcut was
                      // tried in V0.0.53/54 (UHF): on the BK4829 it reads
                      // before the chain settles -> empty spectrum + false locks
+    if (AmfActive())
+        rssi = AmfNormalize(rssi);   // servo-regulated -> full-gain scale
+    scanInfo.rssi = rssi;
     SetRssiHistory(scanInfo.i, rssi);
 
     if (IsSurveyPreset() && !isListening && currentState == SPECTRUM && rssi > 0)
@@ -1830,7 +2014,7 @@ static void Measure()
     // slow IIR afterwards) so every channel is gated against its own noise.
     if (scanSource == SCAN_SRC_CHANNELS && currentState == SPECTRUM && rssi > 0)
     {
-        uint16_t *bin = &chanFloorSlots[(uint16_t)scanInfo.i & (CHAN_FLOOR_SLOTS - 1)];
+        uint16_t *bin = &chanFloorSlots[(uint16_t)scanInfo.i % CHAN_FLOOR_SLOTS];
         if (*bin == 0)
         {
             if (!isListening)               // never adopt a carrier as noise
@@ -1913,7 +2097,7 @@ static void ResetSpectrumToDefaults()
 
 static uint16_t dbm2rssi(int dBm)
 {
-    return (dBm + 160 - dBmCorrTable[gRxVfo->Band]) * 2;
+    return (dBm + 160 - SpecCorr()) * 2;
 }
 
 static void ClampRssiTriggerLevel()
@@ -1939,7 +2123,7 @@ static void UpdateRssiTriggerLevel(bool inc)
 {
     // KA52M DynSQL adjust (shared with Close Call): steps of 1 up to 20,
     // 5 above; 50 = OFF (DYN) wraps both ways. Persisted on exit.
-    SPECTRUM_AdjustMinDbm(scanSource == SCAN_SRC_CHANNELS, inc ? 1 : -1);
+    SPECTRUM_AdjustMinDbm(MinDbmContext(), inc ? 1 : -1);
     // Apply immediately: the release threshold and the next open gate must
     // follow the new D without waiting for the next sweep end.
     settings.rssiTriggerLevel = ComputeTriggerLevel();
@@ -2512,7 +2696,11 @@ static void DrawStatus()
     // D value with Close Call. 50 = OFF (DYN) uses the fallback delta; the
     // arrow shows the current sweep direction.
     // Minimum capture level (dBm) - UP/DOWN-style adjust via the trigger keys.
-    sprintf(String, "%ddB", (int)SPECTRUM_GetMinDbm(scanSource == SCAN_SRC_CHANNELS));
+    // airband scans have their own setting: shown as "A-120"
+    if (MinDbmContext() == SPEC_CTX_AIR)
+        sprintf(String, "A%d", (int)SPECTRUM_GetMinDbm(SPEC_CTX_AIR));
+    else
+        sprintf(String, "%ddB", (int)SPECTRUM_GetMinDbm(MinDbmContext()));
 
     GUI_DisplaySmallest(String, 0, 1, true, true);
 
@@ -2560,7 +2748,9 @@ static void ShowChannelName(uint32_t f)
 
     if (scanSource == SCAN_SRC_CHANNELS)
     {
-        if (scanList)
+        if (scanList && (airDx || airKa))
+            AirModeTag(contextName, sizeof(contextName));
+        else if (scanList)
             sprintf(contextName, "MIL LIST");
         else
             SETTINGS_FetchChannelName(contextName, scanChannel);
@@ -2569,10 +2759,8 @@ static void ShowChannelName(uint32_t f)
     }
     else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0 && scanBandIndex < scanBandCount)
     {
-        if (activePreset == &presetAirband && (airDx || airKa))
-            snprintf(contextName, sizeof(contextName), "AIR%s%s",
-                     airDx ? " DX" : "",
-                     airKa == 1 ? " KA" : airKa == 2 ? " KAF" : "");   // modes visible
+        if (AviationScan() && (airDx || airKa))
+            AirModeTag(contextName, sizeof(contextName));   // modes visible
         else
             snprintf(contextName, sizeof(contextName), "%s", scanBands[scanBandIndex].name);
     }
@@ -2764,11 +2952,12 @@ static bool OnKeyDownCommon(uint8_t key) {
         ToggleModulation();
         return true;
     case KEY_6:
-        if (activePreset == &presetAirband)
+        if (AviationScan())
         {
-            // AIRBAND SCAN: 6 cycles NORM > KA (V8 AGC) > KAF (fixed gain)
-            airKa = (uint8_t)((airKa + 1u) % 3u);
-            if (isListening)
+            // aviation scans: 6 cycles NORM > KA (V8 AGC) > KAF (fixed
+            // gain) > AMF (AM servo)
+            airKa = (uint8_t)((airKa + 1u) % AIR_MODES);
+            if (isListening && settings.modulationType == MODULATION_AM)
             {
                 AirKaRestore();
                 RADIO_SetupAGC(false, lockAGC);
@@ -2828,9 +3017,9 @@ static void OnKeyDown(uint8_t key) {
         return;
     }
 
-    if (activePreset == &presetAirband && key == KEY_1)
+    if (AviationScan() && key == KEY_1)
     {
-        // AIRBAND SCAN: 1 toggles normal / DX (further reach)
+        // aviation scans: 1 toggles normal / DX (further reach)
         airDx = !airDx;
         settings.rssiTriggerLevel = ComputeTriggerLevel();
         redrawStatus = true;
@@ -2854,6 +3043,10 @@ static void OnKeyDown(uint8_t key) {
     {
     case KEY_1:
     case KEY_7:
+        // the fixed-band presets are built for their own raster (the UHF
+        // survey on 25 kHz): key 1 changed it behind their back
+        if (activePreset)
+            break;
         UpdateScanStep(isTrue);
         break;
     case KEY_2:
@@ -3824,6 +4017,7 @@ static void ReleaseListen(void)
 static void UpdateListening()
 {
     preventKeypress = false;
+    AmfService();                   // AMF: AM servo on the 10 ms systick
 
     // listenT counts down with 1ms delay per tick — no SPI during this phase.
     if (listenT)

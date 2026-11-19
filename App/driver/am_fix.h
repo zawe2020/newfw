@@ -10,6 +10,10 @@ void AM_fix_enable(bool on);
 bool AM_fix_isEnabled(void);
 void AM_Fix_10ms(void);
 void AM_Fix_Process(uint32_t freq);
+// Same servo for callers that run it at another rate or without the noise
+// gate: ticks10ms = time since the previous call in 10 ms ticks (the hold /
+// window timers count in those), gate = run the RSSI noise gate (mute).
+void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks10ms, bool gate);
 void AM_fix_apply_gain(void);
 void AM_fix_mute_audio(bool mute);
 bool AM_fix_GateIsOpen(void);

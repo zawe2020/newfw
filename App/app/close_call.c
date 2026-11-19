@@ -485,6 +485,10 @@ static void CC_ApplyDim(void);
 static int16_t ccMinDbm     = -110;
 static int16_t specMinDbm   = -115;
 static int16_t specMinDbmCh = -115;
+// Airband: its own value (the airband noise and the user's taste differ from
+// UHF/PMR). Not stored yet (older record) = start from specMinDbm, i.e. the
+// airband behaves exactly as before until it is adjusted there.
+static int16_t specMinDbmAir = -115;
 
 static int16_t MinDbmStep(int16_t v, int8_t dir)
 {
@@ -494,15 +498,17 @@ static int16_t MinDbmStep(int16_t v, int8_t dir)
     return v;
 }
 
-int16_t SPECTRUM_GetMinDbm(bool channelScan)
+int16_t SPECTRUM_GetMinDbm(uint8_t ctx)
 {
-    return channelScan ? specMinDbmCh : specMinDbm;
+    return (ctx == SPEC_CTX_CHANNELS) ? specMinDbmCh :
+           (ctx == SPEC_CTX_AIR)      ? specMinDbmAir : specMinDbm;
 }
 
-void SPECTRUM_AdjustMinDbm(bool channelScan, int8_t dir)
+void SPECTRUM_AdjustMinDbm(uint8_t ctx, int8_t dir)
 {
-    if (channelScan) specMinDbmCh = MinDbmStep(specMinDbmCh, dir);
-    else             specMinDbm   = MinDbmStep(specMinDbm, dir);
+    if (ctx == SPEC_CTX_CHANNELS)  specMinDbmCh  = MinDbmStep(specMinDbmCh, dir);
+    else if (ctx == SPEC_CTX_AIR)  specMinDbmAir = MinDbmStep(specMinDbmAir, dir);
+    else                           specMinDbm    = MinDbmStep(specMinDbm, dir);
 }
 
 // Gate in raw REG_67 units: the minimum level converted with the caller's dBm
@@ -519,7 +525,8 @@ uint16_t SPECTRUM_GateRaw(int16_t minDbm, int16_t corr_dB, uint16_t floor)
 
 void SPECTRUM_SaveParams(void)
 {
-    uint8_t rec[8];
+    uint8_t rec[16];
+    memset(rec, 0xFF, sizeof(rec));
     rec[0] = (uint8_t)(CC_PARAMS_MAGIC & 0xFF);
     rec[1] = (uint8_t)((CC_PARAMS_MAGIC >> 8) & 0xFF);
     rec[2] = (uint8_t)((CC_PARAMS_MAGIC >> 16) & 0xFF);
@@ -528,12 +535,13 @@ void SPECTRUM_SaveParams(void)
     rec[5] = (uint8_t)(-specMinDbm);
     rec[6] = (uint8_t)(-specMinDbmCh);
     rec[7] = (uint8_t)(ccPreset + 1);   // 0 / 0xFF = never saved
+    rec[8] = (uint8_t)(-specMinDbmAir); // 0xFF (older record) = not stored
     PY25Q16_WriteBuffer(CC_PARAMS_ADDR, rec, sizeof(rec), false);
 }
 
 void SPECTRUM_LoadParams(void)
 {
-    uint8_t rec[8];
+    uint8_t rec[16];
     PY25Q16_ReadBuffer(CC_PARAMS_ADDR, rec, sizeof(rec));
     const uint32_t magic = (uint32_t)rec[0] | ((uint32_t)rec[1] << 8) |
                            ((uint32_t)rec[2] << 16) | ((uint32_t)rec[3] << 24);
@@ -541,6 +549,8 @@ void SPECTRUM_LoadParams(void)
         if (rec[4] >= 40 && rec[4] <= 135) ccMinDbm     = -(int16_t)rec[4];
         if (rec[5] >= 40 && rec[5] <= 135) specMinDbm   = -(int16_t)rec[5];
         if (rec[6] >= 40 && rec[6] <= 135) specMinDbmCh = -(int16_t)rec[6];
+        specMinDbmAir = (rec[8] >= 40 && rec[8] <= 135) ? -(int16_t)rec[8]
+                                                        : specMinDbm;
         if (rec[7] >= 1 && rec[7] <= CC_PRESET_COUNT)
             ccPreset = (uint8_t)(rec[7] - 1);
     }
@@ -2922,8 +2932,11 @@ void APP_RunCloseCall(void)
 
 #ifdef ENABLE_AM_FIX
             // The normal 10 ms AM servo never runs here (this loop blocks the
-            // main timeslice), so drive it directly for an airband lock.
-            if (CC_IsAirbandForFreq(ccFoundFreq)) AM_Fix_Process(ccFoundFreq);
+            // main timeslice), so drive it directly for an airband lock. One
+            // pass of this loop is 20 ms = 2 servo ticks (its hold and gate
+            // timers count 10 ms ticks; one call per pass ran them at half
+            // speed, so the gain recovered twice as slowly after a fade).
+            if (CC_IsAirbandForFreq(ccFoundFreq)) AM_Fix_ProcessTicks(ccFoundFreq, 2, true);
 #endif
 
             // Poll the CTCSS/DCS detector (only meaningful while the carrier is
