@@ -521,7 +521,7 @@ static void MAIN_Key_EXIT(bool bKeyPressed, bool bKeyHeld)
 char    gScreenLightBanner[16] = "";
 uint8_t gScreenLightBannerTicks = 0;
 
-#define QUICK_MENU_ITEMS   14
+#define QUICK_MENU_ITEMS   15
 #define QUICK_MENU_VISIBLE 6
 
 // Returns true when the user picked ADVANCED: the caller then opens the real
@@ -531,6 +531,7 @@ static bool MAIN_QuickMenu(void)
 {
     static const char *const labels[QUICK_MENU_ITEMS] = {
         "AIRBAND SCAN",
+        "CIV LIST",
         "MIL AIR SCAN",
         "MIL LIST",
         "PMR446 SCAN",
@@ -621,22 +622,25 @@ static bool MAIN_QuickMenu(void)
             APP_RunAirbandSpectrum();
             break;
         case 1:
-            APP_RunMilSpectrum();
+            APP_RunCivListSpectrum();
             break;
         case 2:
-            APP_RunMilListSpectrum();
+            APP_RunMilSpectrum();
             break;
         case 3:
-            APP_RunPmrSpectrum();
+            APP_RunMilListSpectrum();
             break;
         case 4:
+            APP_RunPmrSpectrum();
+            break;
+        case 5:
             APP_RunUhfSpectrum();
             break;
         default:
             break;
     }
-    if (sel >= 5)
-        sel = (uint8_t)(sel - 5);
+    if (sel >= 6)
+        sel = (uint8_t)(sel - 6);
     else
         goto quick_done;
 

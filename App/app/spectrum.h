@@ -194,6 +194,7 @@ void APP_RunPmrSpectrum(void);
 void APP_RunUhfSpectrum(void);
 void APP_RunMilSpectrum(void);
 void APP_RunMilListSpectrum(void);
+void APP_RunCivListSpectrum(void);
 void SPECTRUM_SetScanSource(uint8_t source);
 void ClearSettings(void);
 

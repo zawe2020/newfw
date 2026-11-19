@@ -403,9 +403,9 @@ static bool graphWarmup = false; // hide the graph until the first sweep settles
 // Per-position noise bins for the channel sweep (position = i & 127): each
 // channel is gated against its OWN noise instead of the average of the whole
 // list, so empty/static channels stop opening 24/7 at a low D.
-// 136 slots: MIL LIST has 132 entries; with 128 its first and last four
-// shared a bin (VHF 120-122 MHz with UHF 398-400 MHz noise).
-#define CHAN_FLOOR_SLOTS 136
+// One slot per entry of the built-in lists (MIL LIST 230, CIV LIST 163), so
+// no two entries (e.g. VHF 120 MHz and UHF 398 MHz noise) share a bin.
+#define CHAN_FLOOR_SLOTS 232
 static uint16_t chanFloorSlots[CHAN_FLOOR_SLOTS];
 
 enum
@@ -562,6 +562,7 @@ static uint8_t airKa = 0;
 static bool airKaApplied = false;
 static uint32_t amfLastTick = 0;
 static bool AviationScan(void);           // defined with the MIL LIST table
+static bool CivListActive(void);          // CIV LIST running (same place)
 static bool AirDxOn(void)
 {
     return airDx && AviationScan();
@@ -649,7 +650,8 @@ static uint16_t AmfNormalize(uint16_t rssi)
 static void AirModeTag(char *buf, size_t len)
 {
     static const char *const modeName[AIR_MODES] = {"", " KA", " KAF", " AMF"};
-    snprintf(buf, len, "%s%s%s", activePreset == &presetAirband ? "AIR" : "MIL",
+    snprintf(buf, len, "%s%s%s",
+             activePreset == &presetAirband ? "AIR" : CivListActive() ? "CIV" : "MIL",
              airDx ? " DX" : "", modeName[airKa % AIR_MODES]);
 }
 
@@ -706,35 +708,89 @@ static const SpectrumPreset_t *requestedPreset = 0;
 
 static uint16_t scanChannel = 0;        // current MR channel during the sweep
 static uint16_t scanChannelFirst = 0;
-// MIL LIST: known military aviation frequencies (NL / NATO), AM. Compiled
-// from scannerforum.nl threads "Nederlandse Mil Air frequenties" (2019-2020,
-// incl. CRC "Bandbox"/QRA/GCI channels), "F35 komende weken in Gilze" and a
-// 2025 scannerluisteren.nl list: Leeuwarden, Volkel, Gilze-Rijen,
-// Eindhoven, De Kooy, NATO common, guard 243.000, VHF air-air 138-144 MHz.
-// ATIS and frequencies reported as no longer used are left out. 10 Hz units.
+// MIL LIST: known military aviation frequencies (NL / NATO). Compiled from
+// scannerforum.nl threads "Nederlandse Mil Air frequenties" (2019-2020,
+// incl. CRC "Bandbox"/QRA/GCI channels), "F35 komende weken in Gilze", a
+// 2025 scannerluisteren.nl list and discriminator.nl
+// "Luchtvaartfrequenties" (04-09-2023: its military section, the UHF of the
+// civil fields / FIC / Maastricht Mil, and the DHC helicopter low-VHF
+// 31-58 MHz tactical channels, which are FM). AM above 108 MHz. 10 Hz units.
 static const uint32_t milList[] = {
-    12070000u, 12167500u, 12192500u, 12210000u, 12317500u, 12330000u,
-    12357500u, 12452500u, 12532500u, 12891667u, 12992500u, 13100000u,
-    13196667u, 13202500u, 13607500u, 13847500u, 13852500u, 13870000u,
-    13872500u, 13887500u, 13890000u, 13907500u, 13915000u, 13917500u,
-    13937500u, 13942500u, 14012500u, 14015000u, 14017500u, 14057500u,
-    14062500u, 14067500u, 14085000u, 14087500u, 14095000u, 14122500u,
-    14145000u, 14185000u, 14202500u, 14207500u, 14212500u, 14220000u,
-    14227500u, 14235000u, 14242500u, 14247500u, 14252500u, 14260000u,
-    14275000u, 14297500u, 14325000u, 14327500u, 14362500u, 14365000u,
-    23980000u, 24155000u, 24162500u, 24300000u, 24442500u, 24482500u,
-    24485000u, 24545000u, 24570000u, 24775000u, 25120000u, 25312500u,
-    25342500u, 25487500u, 25780000u, 25800000u, 26100000u, 26262500u,
-    26597500u, 26600000u, 27010000u, 27735000u, 27745000u, 27812500u,
-    28090000u, 28147500u, 28160000u, 29110000u, 29120000u, 29265000u,
-    29460000u, 29490000u, 29500000u, 29857500u, 29895000u, 31240000u,
-    31362500u, 31587500u, 31607500u, 31767500u, 33005000u, 33110000u,
-    33305000u, 33530000u, 33575000u, 33987500u, 34015000u, 34127500u,
-    34260000u, 34332500u, 34485000u, 35530000u, 35562500u, 35575000u,
-    35997500u, 36010000u, 36020000u, 36087500u, 36230000u, 36295000u,
-    36352500u, 36880000u, 37152500u, 37447500u, 37667500u, 37677500u,
-    37775000u, 37807500u, 37827500u, 37937500u, 37975000u, 37985000u,
-    38677500u, 38750000u, 38860000u, 38932500u, 39805000u, 39972500u
+    3137500u, 4027500u, 4065000u, 4112500u, 4625000u, 4895000u,
+    5080000u, 5715000u, 5855000u, 11857500u, 11937500u, 12012500u,
+    12042500u, 12070000u, 12082500u, 12167500u, 12172500u, 12192500u,
+    12210000u, 12317500u, 12330000u, 12357500u, 12422500u, 12452500u,
+    12512500u, 12532500u, 12592500u, 12602500u, 12835000u, 12891667u,
+    12899166u, 12992500u, 13100000u, 13140000u, 13150000u, 13180000u,
+    13187500u, 13191666u, 13196667u, 13202500u, 13235000u, 13252500u,
+    13300833u, 13607500u, 13807500u, 13847500u, 13852500u, 13857500u,
+    13870000u, 13872500u, 13887500u, 13890000u, 13907500u, 13915000u,
+    13917500u, 13937500u, 13940000u, 13942500u, 13950000u, 14012500u,
+    14015000u, 14017500u, 14057500u, 14062500u, 14067500u, 14077500u,
+    14085000u, 14087500u, 14095000u, 14122500u, 14145000u, 14167500u,
+    14185000u, 14202500u, 14207500u, 14212500u, 14220000u, 14227500u,
+    14235000u, 14242500u, 14247500u, 14252500u, 14257500u, 14260000u,
+    14270000u, 14275000u, 14297500u, 14325000u, 14327500u, 14362500u,
+    14365000u, 23972500u, 23980000u, 24155000u, 24160000u, 24162500u,
+    24300000u, 24442500u, 24475000u, 24482500u, 24485000u, 24527500u,
+    24545000u, 24565000u, 24570000u, 24775000u, 24780000u, 25120000u,
+    25302500u, 25312500u, 25340000u, 25342500u, 25487500u, 25560000u,
+    25630000u, 25780000u, 25800000u, 25925000u, 25947500u, 26100000u,
+    26262500u, 26597500u, 26600000u, 27010000u, 27017500u, 27672500u,
+    27735000u, 27745000u, 27812500u, 28090000u, 28147500u, 28160000u,
+    28235000u, 28307500u, 28447500u, 28505000u, 29110000u, 29120000u,
+    29165000u, 29195000u, 29265000u, 29277500u, 29372500u, 29460000u,
+    29490000u, 29500000u, 29857500u, 29895000u, 30120000u, 30717500u,
+    31237500u, 31240000u, 31362500u, 31460000u, 31505000u, 31582500u,
+    31587500u, 31607500u, 31767500u, 33005000u, 33110000u, 33305000u,
+    33530000u, 33575000u, 33632500u, 33635000u, 33847500u, 33887500u,
+    33900000u, 33970000u, 33987500u, 33992500u, 34015000u, 34085000u,
+    34127500u, 34160000u, 34220000u, 34260000u, 34265000u, 34325000u,
+    34332500u, 34485000u, 35530000u, 35562500u, 35575000u, 35687500u,
+    35747500u, 35910000u, 35945000u, 35997500u, 36010000u, 36020000u,
+    36047500u, 36087500u, 36230000u, 36252500u, 36287500u, 36295000u,
+    36320000u, 36352500u, 36880000u, 36962500u, 37030000u, 37065000u,
+    37152500u, 37215000u, 37447500u, 37452500u, 37667500u, 37677500u,
+    37775000u, 37792500u, 37807500u, 37827500u, 37937500u, 37975000u,
+    37985000u, 38677500u, 38702500u, 38750000u, 38760000u, 38852500u,
+    38860000u, 38932500u, 39757500u, 39802500u, 39805000u, 39972500u,
+    39975000u, 39980000u,
+};
+
+// CIV LIST: civil aviation 118-137 MHz in NL from discriminator.nl
+// "Luchtvaartfrequenties" (04-09-2023): Schiphol, Amsterdam ACC / FIC, the
+// regional airports, small fields, company / handling / de-icing, general
+// (gliders, balloons, air-air, SAR, police) and Maastricht UAC. ACARS / VDL
+// data channels left out (blocked anyway). AM, 10 Hz units.
+static const uint32_t civList[] = {
+    11807500u, 11810000u, 11814166u, 11820000u, 11827500u, 11832500u,
+    11835000u, 11840000u, 11870000u, 11880000u, 11895000u, 11905000u,
+    11917500u, 11922500u, 11925000u, 11930000u, 11947500u, 11965000u,
+    11970000u, 11995000u, 12020000u, 12030000u, 12055000u, 12065000u,
+    12072500u, 12082500u, 12085833u, 12087500u, 12100000u, 12120000u,
+    12130000u, 12150000u, 12154166u, 12155833u, 12159166u, 12160000u,
+    12160833u, 12165000u, 12170000u, 12171666u, 12174166u, 12175000u,
+    12177500u, 12180000u, 12182500u, 12187500u, 12190000u, 12192500u,
+    12195000u, 12197500u, 12215000u, 12217500u, 12218333u, 12220000u,
+    12225000u, 12235000u, 12247500u, 12250000u, 12280000u, 12281666u,
+    12283333u, 12295000u, 12299166u, 12310000u, 12335000u, 12337500u,
+    12340000u, 12342500u, 12345000u, 12347500u, 12350000u, 12355000u,
+    12367500u, 12370000u, 12382500u, 12385000u, 12397500u, 12430000u,
+    12443333u, 12457500u, 12487500u, 12517500u, 12530000u, 12552500u,
+    12575000u, 12597500u, 12620000u, 12667500u, 12676666u, 12680000u,
+    12735000u, 12777500u, 12800000u, 12850000u, 12856666u, 12857500u,
+    12880833u, 12973333u, 12997500u, 13002500u, 13012500u, 13015000u,
+    13030000u, 13042500u, 13047500u, 13065000u, 13085000u, 13095000u,
+    13102500u, 13107500u, 13115000u, 13135000u, 13137500u, 13140000u,
+    13140833u, 13141666u, 13142500u, 13143333u, 13147500u, 13150000u,
+    13155833u, 13156666u, 13157500u, 13159166u, 13160000u, 13162500u,
+    13165000u, 13166666u, 13168333u, 13170000u, 13175000u, 13177500u,
+    13180000u, 13185000u, 13187500u, 13190000u, 13192500u, 13194166u,
+    13195833u, 13197500u, 13208333u, 13220000u, 13231666u, 13275000u,
+    13277500u, 13285000u, 13297500u, 13321666u, 13335000u, 13355000u,
+    13395000u, 13407500u, 13437500u, 13452500u, 13470833u, 13487500u,
+    13510833u, 13517500u, 13550833u, 13595833u, 13597500u, 13625000u,
+    13646666u,
 };
 
 // List mode of the channel source: sweep a built-in frequency table instead
@@ -752,7 +808,12 @@ static uint16_t scanChannelLast = 0;
 static bool AviationScan(void)
 {
     return activePreset == &presetAirband || activePreset == &presetMil ||
-           scanList == milList;
+           scanList == milList || scanList == civList;
+}
+
+static bool CivListActive(void)
+{
+    return scanList == civList;
 }
 static uint32_t scanChannelFirstF = 0;
 static uint32_t scanChannelLastF = 0;
@@ -1273,8 +1334,8 @@ uint32_t GetFEnd()
 // 108-137 MHz) uses the airband setting, everything else the band setting.
 static uint8_t MinDbmContext(void)
 {
-    if (scanSource == SCAN_SRC_CHANNELS)
-        return SPEC_CTX_CHANNELS;
+    if (scanSource == SCAN_SRC_CHANNELS)   // CIV LIST: the airband setting
+        return CivListActive() ? SPEC_CTX_AIR : SPEC_CTX_CHANNELS;
     if (GetFStart() >= 10800000u && GetFEnd() <= 13700000u)
         return SPEC_CTX_AIR;
     return SPEC_CTX_BAND;
@@ -1284,7 +1345,9 @@ static uint8_t MinDbmContext(void)
 // layout RADIO_ConfigureChannel reads for the main screen.
 static ModulationMode_t FetchChannelModulation(uint16_t channel)
 {
-    if (scanList) return MODULATION_AM;       // MIL LIST: aviation AM
+    if (scanList)                             // MIL / CIV LIST: aviation AM;
+        return (ChanFreq(channel) < 10800000u) ? MODULATION_FM   // DHC low-VHF
+                                               : MODULATION_AM;
     uint8_t flags = 0;
     PY25Q16_ReadBuffer(ADRESS_CHANNELS + channel * 16 + 11, &flags, 1);
     uint8_t mod = flags >> 4;
@@ -2796,7 +2859,7 @@ static void ShowChannelName(uint32_t f)
         if (scanList && (airDx || airKa))
             AirModeTag(contextName, sizeof(contextName));
         else if (scanList)
-            sprintf(contextName, "MIL LIST");
+            sprintf(contextName, CivListActive() ? "CIV LIST" : "MIL LIST");
         else
             SETTINGS_FetchChannelName(contextName, scanChannel);
         if (contextName[0] == 0)
@@ -2882,7 +2945,7 @@ static void DrawNums()
         // Channel scan: show the active scan list and the position within
         // the sweep instead of a meaningless first..last frequency range.
         if (scanList)
-            sprintf(String, "MIL");
+            sprintf(String, CivListActive() ? "CIV" : "MIL");
         else if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
             sprintf(String, "SL ALL");
         else
@@ -4549,6 +4612,16 @@ void APP_RunAirbandSpectrum(void)
 }
 
 // Quick Menu: the built-in MIL LIST (known military aviation frequencies).
+void APP_RunCivListSpectrum(void)
+{
+    scanList  = civList;
+    scanListN = (uint16_t)ARRAY_SIZE(civList);
+    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
+    APP_RunSpectrum();
+    scanList  = 0;
+    scanListN = 0;
+}
+
 void APP_RunMilListSpectrum(void)
 {
     scanList  = milList;

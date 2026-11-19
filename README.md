@@ -9,10 +9,10 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   capture, digital (DMR/TDMA) detection, tone display/tone squelch and a
   capture log.
 - **Spectrum scans** (Quick Menu): AIRBAND SCAN (118–136.675 MHz AM), MIL
-  AIR SCAN (225–400 MHz AM), MIL LIST (built-in military aviation frequency
-  table), PMR446, UHF survey, SATCOM, plus range / memory-channel / band
+  AIR SCAN (225–400 MHz AM), CIV LIST (163 civil NL airband frequencies),
+  MIL LIST (230 military aviation frequencies, NL / NATO), PMR446, UHF survey, SATCOM, plus range / memory-channel / band
   scans. Key 7 sets the scan speed; STAR/F the minimum dBm.
-- **Aviation scans** (AIRBAND, MIL AIR, MIL LIST):
+- **Aviation scans** (AIRBAND, CIV LIST, MIL AIR, MIL LIST):
   - key 1 = DX: opens 6 dB lower, accepts a less steady level, holds longer;
   - key 6 = listen setting NORM (chip AGC) > KA (KA-52M V8 AGC tables) >
     KAF (fixed max gain) > AMF (the software AM gain servo);
