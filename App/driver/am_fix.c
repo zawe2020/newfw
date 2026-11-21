@@ -28,7 +28,7 @@ static const t_gain_table gain_table[] = {
     { 0x007E, -40 }, { 0x007F, -37 }, { 0x009F, -34 }, { 0x00BF, -32 },
     { 0x00DF, -30 }, { 0x00FF, -28 }, { 0x01DF, -26 }, { 0x01FF, -24 },
     { 0x02BF, -23 }, { 0x02DF, -21 }, { 0x02FF, -19 }, { 0x035E, -17 },
-    { 0x035F, -14 }, { 0x037E, -12 }, { 0x037F,  -9 }, { 0x038F,  -6 },
+    { 0x035F, -14 }, { 0x037E, -12 }, { 0x037F,  -9 }, { 0x039F,  -6 },
     { 0x03BF,  -4 }, { 0x03DF,  -2 }, { 0x03FF,   0 },
 };
 
@@ -45,13 +45,25 @@ static const t_gain_table gain_table[] = {
 // syllables, back up in the quieter parts - pumping and distorting the
 // voice ("dull, hard to understand"). The 80 ms peak spans the audio band:
 // the loop sees carrier + modulation peaks, which is what must stay under the
-// clipping point. Cut at once when the peak is over the target; inside a
-// 8 dB deadband under it hold; further down raise one table step (2-3 dB)
-// per 80 ms (~30 dB/s), or jump when the level is 20 dB+ under (carrier gone).
+// clipping point. Control law as the ebc81 airband build:
+//  - over the target: cut - one table step, or for 10 dB+ a jump that lands
+//    8 dB short of the full correction (spike immunity) - then hold 300 ms;
+//  - inside the 8 dB deadband under the target: hold (re-armed 300 ms), so
+//    the loop does not hunt;
+//  - further down, once the hold has run out: raise one table step (2-3 dB)
+//    every 40 / 80 / 160 ms (menu AMSpd FAST / MED / SLOW, ~60 / 30 / 15 dB/s);
+//    our addition: 20 dB+ under the target (carrier gone) jumps back up, so
+//    a weak reply after a strong call is not heard at a cut gain.
+//  - a retune keeps the gain (a neighbour channel is usually at a similar
+//    level) and holds 50 ms while the peak window refills.
 #define AM_PEAK_N         8
 #define AM_MARGIN_LO_DB   8
-#define AM_RAISE_TICKS    8
+#define AM_HOLD_TICKS     30
+#define AM_SETTLE_TICKS   5
+#define AM_FAST_JUMP_DB   10
+#define AM_JUMP_GUARD_DB  8
 #define AM_FAST_RAISE_DB  20
+static const uint8_t decay_ticks[3] = {4, 8, 16};
 
 // Never attenuate the front end below this gain (guards against collapse).
 #define AM_FIX_MIN_GAIN_DB (-40)
@@ -84,6 +96,15 @@ static uint16_t prev_rssi              = 0;
 static uint16_t hold_counter           = 0;
 static uint16_t pkBuf[AM_PEAK_N];       // gain-normalised RSSI, last 80 ms
 static uint8_t  pkPos                  = 0;
+static uint8_t  decay_counter          = 0;
+// Chip squelch referenced to the antenna (ebc81): the REG_78 RSSI
+// comparator reads the level AFTER our gain, so every cut used to move the
+// squelch reference (weak calls dropped out, chatter). Both thresholds are
+// shifted by the gain taken away relative to the stock entry (-7 dB).
+static uint8_t  sqlBaseOpen = 0, sqlBaseClose = 0;
+static bool     sqlBaseValid = false;
+static int16_t  sqlShiftApplied = 0;
+static bool     sqlOwner = false;       // set by AM_Fix_10ms for its one call
 static bool     enabled                = false;
 static uint32_t lastFreq               = 0;
 
@@ -96,9 +117,49 @@ static uint8_t  winCount     = 0;       // window countdown (10 ms ticks)
 static uint16_t carLvl       = 0;       // carrier level while open (IIR)
 static uint8_t  dropTicks    = 0;       // time spent far under carLvl
 
+// entry closest to the stock -7 dB (index 39, -6 dB): where the chip AGC
+// would sit; a cold start from there converges either way within ~0.5 s
+static uint8_t StartIndex(void)
+{
+    uint8_t best = 2;
+    int16_t bestErr = 0x7FFF;
+    for (uint8_t i = 2; i < GAIN_TABLE_SIZE; i++) {
+        int16_t e = gain_table[i].gain_dB - gain_table[0].gain_dB;
+        if (e < 0) e = -e;
+        if (e < bestErr) { bestErr = e; best = i; }
+    }
+    return best;
+}
+
+static void ApplySquelchShift(bool owner)
+{
+    if (!sqlBaseValid)
+        return;
+    const int16_t shift = (enabled && owner)
+        ? (int16_t)((gain_table[0].gain_dB - gain_table[gain_table_index].gain_dB) * 2) : 0;
+    if (shift == sqlShiftApplied)
+        return;
+    sqlShiftApplied = shift;
+    int16_t o = (int16_t)sqlBaseOpen  - shift;
+    int16_t c = (int16_t)sqlBaseClose - shift;
+    o = (o < 0) ? 0 : (o > 255) ? 255 : o;
+    c = (c < 0) ? 0 : (c > 255) ? 255 : c;
+    BK4819_WriteRegister(BK4819_REG_78, (uint16_t)(((uint16_t)o << 8) | (uint16_t)c));
+}
+
+void AM_fix_set_squelch_base(uint8_t open, uint8_t close)
+{
+    // RADIO_SetupRegisters just programmed these (un-shifted) thresholds
+    sqlBaseOpen     = open;
+    sqlBaseClose    = close;
+    sqlBaseValid    = true;
+    sqlShiftApplied = 0;
+    ApplySquelchShift(true);
+}
+
 void AM_fix_init(void)
 {
-    gain_table_index      = 0;
+    gain_table_index      = StartIndex();
     gain_table_index_prev = 0;
     prev_rssi             = 0;
     hold_counter          = 0;
@@ -232,6 +293,8 @@ void AM_fix_enable(bool on)
         // entry so the first 10ms tick starts from a sane gain.
         BK4819_SetAGC(false);
         BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
+    } else {
+        ApplySquelchShift(false);       // hand the squelch back un-shifted
     }
 }
 
@@ -259,6 +322,7 @@ void AM_Fix_10ms(void)
     if (gRxVfo == 0 || gRxVfo->pRX == 0) return;
     if (gRxVfo->Modulation != MODULATION_AM) return;
 
+    sqlOwner = true;
     AM_Fix_Process(gRxVfo->pRX->Frequency);
 }
 
@@ -273,10 +337,18 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
 {
     if (!enabled) return;
     if (ticks == 0) ticks = 1;
+    // only the main screen's servo moves the main screen's squelch
+    const bool owner = sqlOwner;
+    sqlOwner = false;
 
     if (freq != lastFreq) {
         lastFreq = freq;
-        AM_fix_reset();
+        // retune: keep the gain, drop the old peak history, settle 50 ms
+        prev_rssi     = 0;
+        memset(pkBuf, 0, sizeof(pkBuf));
+        pkPos         = 0;
+        decay_counter = 0;
+        hold_counter  = AM_SETTLE_TICKS;
         // new channel: its noise floor is unknown, relearn it
         noiseFloor = 0;
         winMin     = 0xFFFF;
@@ -308,44 +380,51 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
     // peak as read at the current gain, against the target
     const int16_t diff_dB = (int16_t)(((int16_t)pk + currentGain * 2 - DESIRED_RSSI) / 2);
 
-    int16_t desiredGain = 0x7FFF;              // no change
-    if (diff_dB > 0) {
-        desiredGain = (int16_t)(currentGain - diff_dB);          // cut at once
-    } else if (diff_dB < -AM_MARGIN_LO_DB && hold_counter == 0) {
-        if (diff_dB < -AM_FAST_RAISE_DB || gain_table_index < 2)
-            desiredGain = (int16_t)(currentGain - diff_dB - AM_MARGIN_LO_DB / 2);
-        else if (gain_table_index < GAIN_TABLE_SIZE - 1) {
-            gain_table_index++;                                   // one step up
-            hold_counter = AM_RAISE_TICKS;
-        }
-    }
+    uint8_t idx = gain_table_index;
+    if (idx < 2)
+        idx = StartIndex();                 // never walk from the special rows
 
-    if (desiredGain != 0x7FFF) {
-        if (desiredGain > 0)                   desiredGain = 0;
-        if (desiredGain < AM_FIX_MIN_GAIN_DB)  desiredGain = AM_FIX_MIN_GAIN_DB;
-        // closest entry (skipping the special rows 0-1, -7 / -93 dB)
-        uint8_t best    = gain_table_index;
-        int16_t bestErr = 0x7FFF;
-        for (uint8_t i = 2; i < GAIN_TABLE_SIZE; i++) {
-            int16_t err = gain_table[i].gain_dB - desiredGain;
-            if (err < 0) err = -err;
-            if (err < bestErr) {
-                bestErr = err;
-                best    = i;
-            }
+    if (diff_dB > 0) {
+        // too strong: cut at once
+        if (diff_dB >= AM_FAST_JUMP_DB) {
+            const int16_t want = (int16_t)(gain_table[idx].gain_dB - diff_dB + AM_JUMP_GUARD_DB);
+            while (idx > 2 && gain_table[idx].gain_dB > want)
+                idx--;
+        } else if (idx > 2) {
+            idx--;
         }
-        if (best != gain_table_index) {
-            const bool raising = gain_table[best].gain_dB > currentGain;
-            // a cut only goes down, a raise only up
-            if (raising == (diff_dB < 0)) {
-                gain_table_index = best;
-                hold_counter     = raising ? AM_RAISE_TICKS : 30;   // 300 ms after a cut
+        while (idx < GAIN_TABLE_SIZE - 1 && gain_table[idx].gain_dB < AM_FIX_MIN_GAIN_DB)
+            idx++;                          // never below the guard
+        decay_counter = 0;
+        hold_counter  = AM_HOLD_TICKS;
+    } else if (diff_dB >= -AM_MARGIN_LO_DB) {
+        // deadband: leave the gain exactly where it is
+        hold_counter  = AM_HOLD_TICKS;
+        decay_counter = 0;
+    } else if (hold_counter == 0) {
+        if (diff_dB < -AM_FAST_RAISE_DB) {
+            // carrier gone / far too weak: straight back to where it belongs
+            const int16_t want = (int16_t)(gain_table[idx].gain_dB - diff_dB - AM_MARGIN_LO_DB / 2);
+            while (idx < GAIN_TABLE_SIZE - 1 && gain_table[idx + 1].gain_dB <= want)
+                idx++;
+            decay_counter = 0;
+        } else {
+            uint8_t spd = gSetting_am_speed;
+            if (spd > 2) spd = 1;
+            if (++decay_counter >= decay_ticks[spd]) {
+                decay_counter = 0;
+                if (idx < GAIN_TABLE_SIZE - 1)
+                    idx++;
             }
         }
     }
+    const bool changed = idx != gain_table_index;
+    gain_table_index = idx;
 
     gain_table_index_prev = gain_table_index;
     BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
+    if (changed && owner)
+        ApplySquelchShift(true);
 
     if (gate)
         AM_fix_noise_gate(norm, ticks);

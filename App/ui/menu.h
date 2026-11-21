@@ -97,6 +97,8 @@ enum
     MENU_SCAN_MAIN,
     MENU_AM_TARGET,
     MENU_AM_EXP,
+    MENU_AM_SPEED,
+    MENU_AM_BW,
     MENU_CALRST
 };
 

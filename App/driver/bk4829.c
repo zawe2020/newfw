@@ -702,13 +702,16 @@ void BK4819_SetFrequency(uint32_t Frequency)
     BK4819_WriteRegister(BK4819_REG_39, (Frequency >> 16) & 0xFFFF);
 }
 
-static uint8_t sqlOpenDelay = 5;     // REG_4E <13:11>
+static uint8_t sqlOpenDelay  = 5;    // REG_4E <13:11>
+static uint8_t sqlCloseDelay = 3;    // REG_4E <10:9>
 
-void BK4819_SetSquelchOpenDelay(uint8_t d)
+void BK4819_SetSquelchDelays(uint8_t open, uint8_t close)
 {
-    sqlOpenDelay = (uint8_t)(d & 7u);
+    sqlOpenDelay  = (uint8_t)(open & 7u);
+    sqlCloseDelay = (uint8_t)(close & 3u);
     const uint16_t r = BK4819_ReadRegister(BK4819_REG_4E);
-    BK4819_WriteRegister(BK4819_REG_4E, (uint16_t)((r & ~(7u << 11)) | ((uint16_t)sqlOpenDelay << 11)));
+    BK4819_WriteRegister(BK4819_REG_4E, (uint16_t)((r & ~(0x1Fu << 9)) |
+        ((uint16_t)sqlOpenDelay << 11) | ((uint16_t)sqlCloseDelay << 9)));
 }
 
 void BK4819_SetupSquelch(
@@ -761,7 +764,7 @@ void BK4819_SetupSquelch(
     BK4819_WriteRegister(BK4819_REG_4E,
     (1u << 14) |                  // 1 ???
     ((uint16_t)sqlOpenDelay << 11) | // squelch = open delay .. 0 ~ 7 (5 stock, AM 2)
-    (3u <<  9) |                  // 3 squelch = close delay .. 0 ~ 3
+    ((uint16_t)sqlCloseDelay << 9) | // squelch = close delay .. 0 ~ 3 (FM 3, AM 2)
     (1u <<  8) |                  // 1 ??? (matches stock BK4829)
     SquelchOpenGlitchThresh);     // 0 ~ 255
 

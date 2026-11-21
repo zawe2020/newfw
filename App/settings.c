@@ -75,6 +75,9 @@ void SETTINGS_InitEEPROM(void)
     gEeprom.BATTERY_SAVE          = (Data[3] < 6) ? Data[3] : 4;
     // 0x00A00A (spare): AM servo target, stored as -dBm 70..100
     gSetting_am_target = (Data[2] >= 70 && Data[2] <= 100) ? -(int8_t)Data[2] : -89;
+    // 0x00A00C (spare): AMSpd bits 0-1, AM BW bits 2-3 (0xFF = defaults)
+    gSetting_am_speed  = (Data[4] == 0xFF || (Data[4] & 3u) > 2) ? 1 : (Data[4] & 3u);
+    gSetting_am_bw     = (Data[4] == 0xFF || ((Data[4] >> 2) & 3u) > 2) ? 0 : ((Data[4] >> 2) & 3u);
     gEeprom.BACKLIGHT_TIME        = (Data[5] < 62) ? Data[5] : 12;
     #ifdef ENABLE_FEAT_F4HWN_NARROWER
         gEeprom.TAIL_TONE_ELIMINATION = Data[6] & 0x01;
@@ -451,6 +454,7 @@ void SETTINGS_SaveSettings(void)
     State[0] = (gEeprom.BACKLIGHT_MIN << 4) + gEeprom.BACKLIGHT_MAX;
     State[1] = gEeprom.CHANNEL_DISPLAY_MODE;
     State[2] = (uint8_t)(-gSetting_am_target);
+    State[4] = (uint8_t)(0xF0u | (gSetting_am_speed & 3u) | ((gSetting_am_bw & 3u) << 2));
     State[3] = gEeprom.BATTERY_SAVE;
     
     #ifdef ENABLE_FEAT_F4HWN

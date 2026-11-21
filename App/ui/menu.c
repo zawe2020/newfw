@@ -62,6 +62,8 @@ const t_menu_item MenuList[] =
     {"AmMode",      MENU_AM_MODE       },
     {"AMTarg",      MENU_AM_TARGET     },
     {"AmExp",       MENU_AM_EXP        },
+    {"AMSpd",       MENU_AM_SPEED      },
+    {"AM BW",       MENU_AM_BW         },
     {"ScnMain",     MENU_SCAN_MAIN     },
     {"Roger",       MENU_ROGER         },
     {"STE",         MENU_STE           },
@@ -778,6 +780,12 @@ void UI_DisplayMenu(void)
                 break;
         case MENU_AM_TARGET:
                 sprintf(String, "%ddBm", -100 + (int)gSubMenuSelection);
+                break;
+        case MENU_AM_SPEED:
+                strcpy(String, gSubMenuSelection == 0 ? "FAST" : gSubMenuSelection == 1 ? "MED" : "SLOW");
+                break;
+        case MENU_AM_BW:
+                strcpy(String, gSubMenuSelection == 0 ? "25k" : gSubMenuSelection == 1 ? "12.5k" : "6.25k");
                 break;
         case MENU_AM_MODE:
                 strcpy(String, gSubMenuSelection == 2 ? "K5+" : gSubMenuSelection ? "K5" : "K1");

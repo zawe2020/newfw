@@ -740,6 +740,16 @@ static void MAIN_Key_MENU(bool bKeyPressed, bool bKeyHeld)
                     SETTINGS_SaveVfoIndices();
                     RADIO_ConfigureChannel(gEeprom.TX_VFO, VFO_CONFIGURE_RELOAD);
                 }
+                // Airband defaults (ebc81): a 108-137 MHz frequency gets AM and
+                // the 8.33 kHz grid - before the rounding, so a typed ICAO
+                // channel designator (118.005 / .010 / .015) lands on its carrier.
+                if (frequency >= 10800000u && frequency <= 13700000u) {
+                    gTxVfo->Modulation = MODULATION_AM;
+                    if (gTxVfo->STEP_SETTING != STEP_8_33kHz) {
+                        gTxVfo->STEP_SETTING  = STEP_8_33kHz;
+                        gTxVfo->StepFrequency = gStepFrequencyTable[STEP_8_33kHz];
+                    }
+                }
                 gTxVfo->freq_config_RX.Frequency =
                     FREQUENCY_RoundToStep(frequency, gTxVfo->StepFrequency);
                 gRequestSaveChannel = 1;

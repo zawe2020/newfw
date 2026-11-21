@@ -46,6 +46,17 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   speech), cuts at once, raises ~30 dB/s; target menu AMTarg (-100..-70 dBm,
   default -89). Menu AmExp: the RX expander on AM (default OFF). AM opens
   with a shorter chip squelch delay (first syllable).
+- **Airband AM from the ebc81 airband build**
+  ([ebc81/uv-k5-firmware-custom-airband](https://github.com/ebc81/uv-k5-firmware-custom-airband)):
+  its servo control law (cut: one step, or a jump 8 dB short for 10 dB+,
+  hold 300 ms; 8 dB deadband; restore one step per 40/80/160 ms, menu AMSpd
+  FAST/MED/SLOW; a retune keeps the gain), the corrected gain-table entry 39
+  (0x039F, -6 dB), the chip squelch (REG_78) shifted by the gain the servo
+  takes away (antenna-referenced, no dropouts on cuts), menu AM BW
+  (25k / 12.5k / 6.25k, default 25k), AM squelch open/close delay 2/2, and
+  airband defaults (a typed 108-137 MHz frequency selects AM + 8.33 kHz).
+  Ours on top: the gain jumps back up when the level is 20 dB+ under the
+  target (carrier gone).
 - Blocked everywhere: the radio's own spurs (24/26 MHz harmonics), the
   airband data link (ACARS 131.525/131.550/131.725/131.825, VDL
   136.700–136.975) and C2000/TETRA (380–385, 390–395 MHz), plus the user's

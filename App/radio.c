@@ -585,6 +585,11 @@ void RADIO_SetupRegisters(bool switchToForeground)
         gRxVfo->SquelchOpenRSSIThresh,    gRxVfo->SquelchCloseRSSIThresh,
         gRxVfo->SquelchOpenNoiseThresh,   gRxVfo->SquelchCloseNoiseThresh,
         gRxVfo->SquelchCloseGlitchThresh, gRxVfo->SquelchOpenGlitchThresh);
+#ifdef ENABLE_AM_FIX
+    // the AM servo shifts these by the gain it takes away (antenna-referenced
+    // squelch): hand it the un-shifted thresholds
+    AM_fix_set_squelch_base(gRxVfo->SquelchOpenRSSIThresh, gRxVfo->SquelchCloseRSSIThresh);
+#endif
 
     BK4819_PickRXFilterPathBasedOnFrequency(Frequency);
 
@@ -865,7 +870,9 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_AM ? 0 : 0x2AAB);
     // AM: shorter squelch open delay, so the first syllable of a short ATC
     // call is not cut off (as the ebc81 airband build); FM keeps the stock 5.
-    BK4819_SetSquelchOpenDelay(modulation == MODULATION_AM ? 2 : 5);
+    // (close delay: AM 2 as the ebc81 build; FM keeps our 3)
+    BK4819_SetSquelchDelays(modulation == MODULATION_AM ? 2 : 5,
+                            modulation == MODULATION_AM ? 2 : 3);
     // AFC: USB on (as before); FM on when the FmAFC menu says so (KA-52M V8
     // enables FM AFC with range 2: off-frequency handhelds are pulled in and
     // sound cleaner); AM off; the SATCOM scan forces it on (Doppler).
@@ -922,11 +929,14 @@ void RADIO_SetupAGC(bool listeningAM, bool disable)
 
 uint8_t RADIO_GetAMFilterBandwidth(const VFO_Info_t *pVfo)
 {
-    // Airband carriers are up to ~7 kHz wide RF: use the wide filter
-    // regardless of channel bandwidth so far stations are not clipped.
-    if (pVfo->pRX && pVfo->pRX->Frequency >= 10800000U && pVfo->pRX->Frequency <= 13700000U)
-        return BK4819_FILTER_BW_WIDE;
-    return (pVfo->CHANNEL_BANDWIDTH == BANDWIDTH_WIDE) ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_AM;
+    // AM has its own filter choice (menu AM BW, as the ebc81 airband build):
+    // the per-channel WIDE/NARROW bit is an FM notion and cannot reach
+    // 6.25 kHz. 25k (default): far, wide carriers are not clipped;
+    // 12.5k / 6.25k: dense 8.33 kHz areas or a splattering neighbour (narrower
+    // filter = duller audio).
+    (void)pVfo;
+    return gSetting_am_bw == 2 ? BK4819_FILTER_BW_NARROWER :
+           gSetting_am_bw == 1 ? BK4819_FILTER_BW_NARROW   : BK4819_FILTER_BW_WIDE;
 }
 
 void RADIO_SetVfoState(VfoState_t State)

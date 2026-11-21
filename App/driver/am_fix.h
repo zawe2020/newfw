@@ -18,5 +18,7 @@ void AM_fix_apply_gain(void);
 void AM_fix_mute_audio(bool mute);
 bool AM_fix_GateIsOpen(void);
 int8_t AM_fix_GetGain_dB(void);
+// RADIO_SetupRegisters: the RSSI squelch thresholds just programmed (REG_78)
+void AM_fix_set_squelch_base(uint8_t open, uint8_t close);
 
 #endif
