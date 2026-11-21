@@ -33,7 +33,10 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   channel is skipped 10 s); after a call 2 s for the reply, then on. Heard
   channels are re-measured every 12 steps for 2 min. Keys: EXIT stop (stays
   on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
-  SIDE1 block the frequency for good.
+  SIDE1 block the frequency for good, 7 the settle time per channel (S1
+  1.5 ms / S2 3 ms default / S3 6 ms). A channel is a candidate from 4 dB
+  under the Sql open level (the quick reading comes out low); the settled
+  second look must reach the open level itself.
 - **Close Call gate = Sql**: UP/DOWN set the radio's squelch level; the gate
   is that level's calibration open RSSI for the band in use.
 - **Scan-to-main** (menu ScnMain, default on): Close Call puts a signal it

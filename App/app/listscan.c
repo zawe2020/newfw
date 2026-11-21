@@ -36,8 +36,15 @@
 #include "ui/helper.h"
 #include "ui/ui.h"
 
-#define LS_PER_TICK     4       // channels per 10 ms tick (~2 ms each)
-#define LS_SETTLE_US    1500    // after a retune, before the RSSI read
+// Settle time after a retune before the RSSI read, key 7: S1 1.5 ms (the
+// spectrum's wait) / S2 3 ms (default) / S3 6 ms; channels per 10 ms tick
+// to match. The quick reading still comes out a little under the settled
+// level: a channel is a candidate from 4 dB under the Sql open level, the
+// settled second look (25 ms) must reach the open level itself.
+static const uint16_t lsSettleUs[3] = {1500, 3000, 6000};
+static const uint8_t  lsPerTick[3]  = {4, 2, 1};
+static uint8_t        lsSpeed       = 1;
+#define LS_CAND_MARGIN  8       // raw (0.5 dB): 4 dB
 #define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
 #define LS_WAIT_TICKS   60      // tuned: 0.6 s for the chip squelch to open
 #define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
@@ -154,7 +161,7 @@ static uint16_t Measure(uint32_t f)
     BK4819_SetFrequency(f);
     BK4819_WriteRegister(BK4819_REG_30, 0);
     BK4819_WriteRegister(BK4819_REG_30, lsReg30);
-    SYSTICK_DelayUs(LS_SETTLE_US);
+    SYSTICK_DelayUs(lsSettleUs[lsSpeed]);
     BK4819_GetRSSI();                   // first read after a retune: discard
     return BK4819_GetRSSI();
 }
@@ -263,7 +270,7 @@ static bool HotCheck(void)
         }
         if (Skipped(hotF[k]))
             continue;
-        if (Measure(hotF[k]) >= OpenRssi(hotF[k]) && Verify(hotF[k])) {
+        if (Measure(hotF[k]) + LS_CAND_MARGIN >= OpenRssi(hotF[k]) && Verify(hotF[k])) {
             Found(hotF[k], 0);
             return true;
         }
@@ -278,14 +285,14 @@ static void SweepTick(void)
     if (BK4819_ReadRegister(BK4819_REG_78) != LS_SWEEP_R78)
         SweepRegs();
 
-    for (uint8_t n = 0; n < LS_PER_TICK; n++) {
+    for (uint8_t n = 0; n < lsPerTick[lsSpeed]; n++) {
         if (HotCheck())
             return;
         const char *name;
         const uint32_t f = ChanAt(lsIdx, &name);
         if (!SPECTRUM_IsPermanentlyBlocked(f) && !Skipped(f)) {
             const uint16_t r = Measure(f);
-            if (r >= OpenRssi(f) && Verify(f)) {
+            if (r + LS_CAND_MARGIN >= OpenRssi(f) && Verify(f)) {
                 Found(f, name);
                 return;
             }
@@ -445,6 +452,9 @@ bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
                 lsDisp = 19;
             }
             break;
+        case KEY_7:                     // settle time S1 / S2 / S3
+            lsSpeed = (uint8_t)((lsSpeed + 1u) % 3u);
+            break;
         case KEY_SIDE1:
             if (lsState != ST_SWEEP) {  // block this frequency for good
                 SPECTRUM_AddUserBlock(lsF);
@@ -475,23 +485,24 @@ static const char *SrcName(void)
 void LISTSCAN_Draw(uint8_t line)
 {
     char s[24];
-    // row 1: list position, state and Sql level
-    snprintf(s, sizeof(s), "%s %u/%u", SrcName(), (unsigned)lsIdx + 1u, (unsigned)lsCount);
+    // row 1: list, position and state (RX = a call, ? = waiting for the squelch)
+    snprintf(s, sizeof(s), "%s %u/%u%s", SrcName(), (unsigned)lsIdx + 1u, (unsigned)lsCount,
+             lsState == ST_LISTEN ? " RX" : lsState == ST_WAIT ? " ?" : "");
     UI_PrintStringSmallNormal(s, 0, 0, line);
-    snprintf(s, sizeof(s), "%sSQL%u", lsState == ST_LISTEN ? "RX " : lsState == ST_WAIT ? "? " : "",
-             (unsigned)gEeprom.SQUELCH_LEVEL);
-    UI_PrintStringSmallNormal(s, (uint8_t)(128u - strlen(s) * 7u), 0, line);
 
-    // row 2: progress bar (frame + fill)
+    // row 2: progress bar (frame + fill), settle setting and Sql to its right
     {
         uint8_t *p = gFrameBuffer[line + 1];
-        const uint8_t fill = (uint8_t)(1u + (uint32_t)(lsIdx + 1u) * 125u / lsCount);
-        for (uint8_t x = 0; x < 128; x++) {
-            uint8_t b = (x == 0 || x == 127) ? 0x7C : 0x44;   // frame rows 2..6
-            if (x > 0 && x < 127 && x <= fill)
+        const uint8_t w = 90;
+        const uint8_t fill = (uint8_t)(1u + (uint32_t)(lsIdx + 1u) * (w - 3u) / lsCount);
+        for (uint8_t x = 0; x < w; x++) {
+            uint8_t b = (x == 0 || x == w - 1) ? 0x7C : 0x44;   // frame rows 2..6
+            if (x > 0 && x < w - 1 && x <= fill)
                 b = 0x7C;
             p[x] |= b;
         }
+        snprintf(s, sizeof(s), "S%u SQL%u", (unsigned)lsSpeed + 1u, (unsigned)gEeprom.SQUELCH_LEVEL);
+        GUI_DisplaySmallest(s, 94, (uint8_t)((line + 1) * 8 + 2), false, true);
     }
 
     // row 3: channel name (bold when tuned)
