@@ -648,15 +648,6 @@ static void AmfService(void)
     AM_Fix_ProcessTicks(fMeasure, (uint8_t)(dt > 10u ? 10u : dt), false);
 }
 
-// AMF readings are regulated by the servo (a strong carrier reads ~-89 dBm
-// whatever its level): refer them back to full gain, the sweep's scale.
-static uint16_t AmfNormalize(uint16_t rssi)
-{
-    int32_t v = (int32_t)rssi - (int32_t)AM_fix_GetGain_dB() * 2;
-    if (v < 0)   v = 0;
-    if (v > 511) v = 511;
-    return (uint16_t)v;
-}
 
 // Status-row tag of an aviation scan with DX / a listen mode on, e.g.
 // "AIR DX KA", "MIL AMF".
@@ -2045,7 +2036,15 @@ uint16_t GetRssi()
     // Discard first read (AGC may still be transitioning), keep second
     BK4819_GetRSSI();
     uint16_t rssi = BK4819_GetRSSI();
-    return rssi;
+    // REG_67 is read AFTER the front-end gain. With the chip AGC (NORM, KA)
+    // or the AM servo (AMF) a strong carrier is read up to tens of dB low
+    // once the gain has come down: the open confirmation failed on strong
+    // aircraft ("only now and then"), and the listen took the AGC step for
+    // "carrier gone" and released. Refer every reading back to the normal
+    // top gain (REG_13 0x03DF = -2 dB), as the main screen's AM servo does.
+    int32_t v = (int32_t)rssi - ((int32_t)BK4819_GetRxGain_dB() + 2) * 2;
+    if (v < 0) v = 0;
+    return (uint16_t)v;
 }
 
 
@@ -2666,8 +2665,6 @@ static void Measure()
     uint16_t rssi = GetRssi();   // proven path. The egzumer glitch==255 shortcut was
                      // tried in V0.0.53/54 (UHF): on the BK4829 it reads
                      // before the chain settles -> empty spectrum + false locks
-    if (AmfActive())
-        rssi = AmfNormalize(rssi);   // servo-regulated -> full-gain scale
     scanInfo.rssi = rssi;
     SetRssiHistory(scanInfo.i, rssi);
 
