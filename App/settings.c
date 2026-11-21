@@ -64,8 +64,9 @@ void SETTINGS_InitEEPROM(void)
     }
     // bit 6: scan-to-main OFF flag (0 = ON: erased flash / older settings = ON)
     gSetting_scan_main = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 6) & 0x01);
-    // bit 7 = AM RX expander ON (older saves: 0 = OFF, the new default)
-    gSetting_am_exp    = (Data[6] == 0xFF) ? 0 : ((Data[6] >> 7) & 0x01);
+    // bit 7 = AM RX expander OFF (default ON again, as before V0.0.111: it
+    // keeps the hiss between the words down)
+    gSetting_am_exp    = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 7) & 0x01);
 
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);
@@ -446,7 +447,7 @@ void SETTINGS_SaveSettings(void)
                (gSetting_fm_afc ? 0x00 : 0x08) |
                ((gSetting_am_mode == 0 ? 3u : gSetting_am_mode == 2 ? 2u : 1u) << 4) |
                (gSetting_scan_main ? 0x00 : 0x40) |
-               (gSetting_am_exp ? 0x80 : 0x00);
+               (gSetting_am_exp ? 0x00 : 0x80);
     State[7] = gEeprom.MIC_SENSITIVITY;
 
     // 0x0E78

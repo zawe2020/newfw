@@ -57,7 +57,13 @@ static const t_gain_table gain_table[] = {
 //  - a retune keeps the gain (a neighbour channel is usually at a similar
 //    level) and holds 50 ms while the peak window refills.
 #define AM_PEAK_N         8
-#define AM_MARGIN_LO_DB   8
+#define AM_MARGIN_LO_DB   4
+// AMTarg is the AVERAGE carrier level the old servo held (as V0.0.110 and
+// earlier, the loudness users know). The 80 ms peak of a voice-modulated
+// carrier sits ~5 dB over its average: the peak is held 5 dB over AMTarg.
+// (V0.0.111/112 held the peak AT AMTarg with an 8 dB deadband under it, as
+// ebc81: the average - the voice - came out 5 to 13 dB lower: soft voices.)
+#define AM_PEAK_OVER_DB   5
 #define AM_HOLD_TICKS     30
 #define AM_SETTLE_TICKS   5
 #define AM_FAST_JUMP_DB   10
@@ -381,7 +387,7 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
     hold_counter = (hold_counter > ticks) ? (uint16_t)(hold_counter - ticks) : 0;
 
     // peak as read at the current gain, against the target
-    const int16_t diff_dB = (int16_t)(((int16_t)pk + currentGain * 2 - DESIRED_RSSI) / 2);
+    const int16_t diff_dB = (int16_t)(((int16_t)pk + currentGain * 2 - DESIRED_RSSI) / 2) - AM_PEAK_OVER_DB;
 
     uint8_t idx = gain_table_index;
     if (idx < 2)

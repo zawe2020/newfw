@@ -65,7 +65,8 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   floor-relative level. The servo steers on the peak over 80 ms (the RSSI of
   an AM carrier follows the voice: steering on a 20 ms average pumped the
   speech), cuts at once, raises ~30 dB/s; target menu AMTarg (-100..-70 dBm,
-  default -89). Menu AmExp: the RX expander on AM (default OFF). AM opens
+  default -89, the average carrier level: the 80 ms peak is held 5 dB over
+  it, 4 dB deadband). Menu AmExp: the RX expander on AM (default ON). AM opens
   with a shorter chip squelch delay (first syllable).
 - **Airband AM from the ebc81 airband build**
   ([ebc81/uv-k5-firmware-custom-airband](https://github.com/ebc81/uv-k5-firmware-custom-airband)):
