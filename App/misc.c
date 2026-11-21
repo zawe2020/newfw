@@ -54,7 +54,7 @@ enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     uint8_t       gSetting_rx_nr  = 0; // RX noise reduction: 0 OFF, 1 LOW, 2 MID, 3 HIGH
     uint8_t       gSetting_fm_afc = 1; // FM AFC (KA-52M V8 enables it for FM): 1 ON, 0 OFF
     int8_t        gSetting_am_target = -89; // AM servo target dBm (menu AMTarg)
-    uint8_t       gSetting_am_exp    = 1;   // RX expander on AM (menu AmExp)
+    uint8_t       gSetting_am_exp    = 1;   // AM noise reduction OFF/LOW/MID/HIGH (menu AmNR)
     uint8_t       gSetting_am_speed  = 1;   // AM servo gain restore FAST/MED/SLOW (menu AMSpd)
     uint8_t       gSetting_am_boost  = 1;   // AM audio leveller for weak carriers (menu AmBst)
     uint8_t       gSetting_am_bw     = 0;   // AM RX filter 25k / 12.5k / 6.25k (menu AM BW)

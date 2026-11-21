@@ -64,9 +64,6 @@ void SETTINGS_InitEEPROM(void)
     }
     // bit 6: scan-to-main OFF flag (0 = ON: erased flash / older settings = ON)
     gSetting_scan_main = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 6) & 0x01);
-    // bit 7 = AM RX expander OFF (default ON again, as before V0.0.111: it
-    // keeps the hiss between the words down)
-    gSetting_am_exp    = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 7) & 0x01);
 
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);
@@ -80,6 +77,12 @@ void SETTINGS_InitEEPROM(void)
     gSetting_am_speed  = (Data[4] == 0xFF || (Data[4] & 3u) > 2) ? 1 : (Data[4] & 3u);
     gSetting_am_bw     = (Data[4] == 0xFF || ((Data[4] >> 2) & 3u) > 2) ? 0 : ((Data[4] >> 2) & 3u);
     gSetting_am_boost  = (Data[4] >> 4) & 1u;      // bit 4: AmBst ON (older saves / 0xFF: ON)
+    // bits 5-6: AmNR, stored 3 = LOW (older saves / 0xFF), 2 = MID,
+    // 1 = HIGH, 0 = OFF
+    {
+        static const uint8_t nrFromStored[4] = {0, 3, 2, 1};
+        gSetting_am_exp = nrFromStored[(Data[4] >> 5) & 3u];
+    }
     gEeprom.BACKLIGHT_TIME        = (Data[5] < 62) ? Data[5] : 12;
     #ifdef ENABLE_FEAT_F4HWN_NARROWER
         gEeprom.TAIL_TONE_ELIMINATION = Data[6] & 0x01;
@@ -447,8 +450,7 @@ void SETTINGS_SaveSettings(void)
     State[6] = (gSetting_rx_hpf & 0x01) | ((gSetting_rx_nr & 0x03) << 1) |
                (gSetting_fm_afc ? 0x00 : 0x08) |
                ((gSetting_am_mode == 0 ? 3u : gSetting_am_mode == 2 ? 2u : 1u) << 4) |
-               (gSetting_scan_main ? 0x00 : 0x40) |
-               (gSetting_am_exp ? 0x00 : 0x80);
+               (gSetting_scan_main ? 0x00 : 0x40);
     State[7] = gEeprom.MIC_SENSITIVITY;
 
     // 0x0E78
@@ -456,7 +458,12 @@ void SETTINGS_SaveSettings(void)
     State[0] = (gEeprom.BACKLIGHT_MIN << 4) + gEeprom.BACKLIGHT_MAX;
     State[1] = gEeprom.CHANNEL_DISPLAY_MODE;
     State[2] = (uint8_t)(-gSetting_am_target);
-    State[4] = (uint8_t)(0xE0u | (gSetting_am_boost ? 0x10u : 0u) | (gSetting_am_speed & 3u) | ((gSetting_am_bw & 3u) << 2));
+    {
+        static const uint8_t nrToStored[4] = {0, 3, 2, 1};
+        State[4] = (uint8_t)(0x80u | ((uint8_t)nrToStored[gSetting_am_exp & 3u] << 5) |
+                             (gSetting_am_boost ? 0x10u : 0u) |
+                             (gSetting_am_speed & 3u) | ((gSetting_am_bw & 3u) << 2));
+    }
     State[3] = gEeprom.BATTERY_SAVE;
     
     #ifdef ENABLE_FEAT_F4HWN

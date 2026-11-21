@@ -801,13 +801,13 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
     if (gRxVfo != NULL) {
         const unsigned int comp =
             (modulation == MODULATION_FM && gRxVfo->Compander >= 2) ? gRxVfo->Compander :
-            (modulation == MODULATION_AM && gSetting_am_exp) ? 2 : 0;   // menu AmExp
+            (modulation == MODULATION_AM && gSetting_am_exp) ? 2 : 0;   // menu AmNR
         BK4819_SetCompander(comp);
     }
 
     const uint8_t nr = gSetting_rx_nr;
-    if (nr == 0)
-        return;
+    if (nr == 0 || modulation == MODULATION_AM)
+        goto am_nr;                     // AM: menu AmNR below
 
     uint16_t r2b = BK4819_ReadRegister(0x2B);
     r2b &= (uint16_t)~((1u << 10) | (1u << 9));      // HPF 300 Hz + LPF 3 kHz ON
@@ -819,6 +819,27 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
         const uint16_t level = (nr >= 3) ? NR_GATE_HIGH : NR_GATE_MID;
         const uint16_t r28 = BK4819_ReadRegister(BK4819_REG_28);
         BK4819_WriteRegister(BK4819_REG_28, (uint16_t)((r28 & ~0x01FFu) | (1u << 8) | level));
+    }
+
+am_nr:
+    // AM noise reduction (menu AmNR) - airband speech is ~300-2700 Hz, the
+    // hiss of a far carrier is mostly above it, rumble below it:
+    //   LOW  : RX expander 1:2 (the hiss between the words down)  [default]
+    //   MID  : expander 1:3 + 300 Hz high-pass + 3 kHz low-pass
+    //   HIGH : expander 1:4 + both filters + de-emphasis (treble cut: least
+    //          hiss, somewhat duller voice)
+    if (modulation == MODULATION_AM && gSetting_am_exp) {
+        const uint8_t lvl = gSetting_am_exp;            // 1..3
+        const uint16_t r28 = BK4819_ReadRegister(BK4819_REG_28);
+        BK4819_WriteRegister(BK4819_REG_28,
+            (uint16_t)((r28 & ~(3u << 14)) | ((uint16_t)lvl << 14)));   // 1:2 / 1:3 / 1:4
+        if (lvl >= 2) {
+            uint16_t r2b = BK4819_ReadRegister(0x2B);
+            r2b &= (uint16_t)~((1u << 10) | (1u << 9));   // HPF 300 Hz + LPF 3 kHz ON
+            if (lvl >= 3)
+                r2b &= (uint16_t)~(1u << 8);              // de-emphasis ON
+            BK4819_WriteRegister(0x2B, r2b);
+        }
     }
 }
 

@@ -73,7 +73,10 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   an AM carrier follows the voice: steering on a 20 ms average pumped the
   speech), cuts at once, raises ~30 dB/s; target menu AMTarg (-100..-70 dBm,
   default -89, the average carrier level: the 80 ms peak is held 5 dB over
-  it, 4 dB deadband). Menu AmExp: the RX expander on AM (default ON). AM opens
+  it, 4 dB deadband). Menu AmNR (AM noise reduction): OFF / LOW (RX
+  expander 1:2, default) / MID (expander 1:3 + 300 Hz high-pass + 3 kHz
+  low-pass) / HIGH (expander 1:4 + both filters + de-emphasis); RxNR is
+  FM-only now. AM opens
   with a shorter chip squelch delay (first syllable).
 - **Airband AM from the ebc81 airband build**
   ([ebc81/uv-k5-firmware-custom-airband](https://github.com/ebc81/uv-k5-firmware-custom-airband)):

@@ -298,9 +298,11 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
             *pMax = 2;
             break;
         case MENU_SCAN_MAIN:
-        case MENU_AM_EXP:
         case MENU_AM_BOOST:
             *pMax = 1;
+            break;
+        case MENU_AM_EXP:
+            *pMax = 3;
             break;
         case MENU_AM_TARGET:
             *pMax = 30;                 // -100 .. -70 dBm
