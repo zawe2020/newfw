@@ -110,9 +110,13 @@ uint8_t gUnlockAllTxConfCnt;
             // radio 1 .. 04 00 46 00 50 00 2C 0E
             // radio 2 .. 05 00 46 00 50 00 2C 0E
             //
-            PY25Q16_ReadBuffer(0x1F88, &misc, 8);
+            // The calibration block lives in flash at 0x010000 (read back by
+            // SETTINGS_LoadCalibration from 0x010188). The old stock address
+            // 0x1F88 is memory-channel data in this firmware: writing there
+            // corrupted a channel and the correction never took effect.
+            PY25Q16_ReadBuffer(0x010000 + 0x188, &misc, 8);
             misc.BK4819_XtalFreqLow = value;
-            PY25Q16_WriteBuffer(0x1F88, &misc, sizeof(misc), false);
+            PY25Q16_WriteBuffer(0x010000 + 0x188, &misc, sizeof(misc), false);
         }
     }
 #endif
@@ -256,8 +260,8 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
 
         #ifdef ENABLE_F_CAL_MENU
             case MENU_F_CALI:
-                *pMin = -50;
-                *pMax = +50;
+                *pMin = -100;           // ~ +-8.5 kHz at 446 MHz
+                *pMax = +100;
                 break;
         #endif
 
