@@ -144,6 +144,7 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
             break;
 
         case MENU_ABR_MIN:
+        case MENU_AOD:
             //*pMin = 0;
             *pMax = 9;
             break;
@@ -529,6 +530,17 @@ void MENU_AcceptSetting(void)
             gEeprom.BACKLIGHT_MAX = MAX(gSubMenuSelection + 1 , gEeprom.BACKLIGHT_MAX);
             break;
 
+        case MENU_AOD:
+            // Always-on display: after the light timeout the screen stays lit
+            // at this dim level (it is BLMin) instead of going dark; full
+            // brightness on a key and - switched on with it - on every call.
+            gEeprom.BACKLIGHT_MIN = gSubMenuSelection;
+            gEeprom.BACKLIGHT_MAX = MAX(gSubMenuSelection + 1 , gEeprom.BACKLIGHT_MAX);
+            if (gSubMenuSelection)
+                gSetting_backlight_on_tx_rx |= BACKLIGHT_ON_TR_RX;
+            BACKLIGHT_TurnOn();
+            break;
+
         case MENU_ABR_MAX:
             gEeprom.BACKLIGHT_MAX = gSubMenuSelection;
             gEeprom.BACKLIGHT_MIN = MIN(gSubMenuSelection - 1, gEeprom.BACKLIGHT_MIN);
@@ -798,6 +810,7 @@ void MENU_ShowCurrentSetting(void)
             break;
 
         case MENU_ABR_MIN:
+        case MENU_AOD:
             gSubMenuSelection = gEeprom.BACKLIGHT_MIN;
             break;
 

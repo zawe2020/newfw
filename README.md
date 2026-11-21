@@ -37,6 +37,9 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   1.5 ms / S2 3 ms default / S3 6 ms). A channel is a candidate from 4 dB
   under the Sql open level (the quick reading comes out low); the settled
   second look must reach the open level itself.
+- **Always-on display** (menu AOD, OFF / DIM 1-9): after the light timeout
+  the screen stays lit at that dim level (it is BLMin) instead of going
+  dark; full brightness on a key and, switched on with it, on every call.
 - **Close Call gate = Sql**: UP/DOWN set the radio's squelch level; the gate
   is that level's calibration open RSSI for the band in use.
 - **Scan-to-main** (menu ScnMain, default on): Close Call puts a signal it

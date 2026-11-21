@@ -46,6 +46,7 @@ enum
     MENU_ABR,
     MENU_ABR_ON_TX_RX,
     MENU_ABR_MIN,
+    MENU_AOD,
     MENU_ABR_MAX,
     MENU_AUTOLK,
     MENU_LIST_CH,

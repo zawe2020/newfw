@@ -84,6 +84,7 @@ const t_menu_item MenuList[] =
     {"POnMsg",      MENU_PONMSG        },
     {"BLTime",      MENU_ABR           },
     {"BLMin",       MENU_ABR_MIN       },
+    {"AOD",         MENU_AOD           },
     {"BLMax",       MENU_ABR_MAX       },
     {"BLTxRx",      MENU_ABR_ON_TX_RX  },
 #ifdef ENABLE_FEAT_F4HWN
@@ -500,6 +501,15 @@ void UI_DisplayMenu(void)
             //    BACKLIGHT_SetBrightness(4);
             break;
 
+        case MENU_AOD:
+            // always-on display: dim level after the light timeout (= BLMin)
+            if (gSubMenuSelection == 0)
+                strcpy(String, gSubMenu_OFF_ON[0]);
+            else
+                sprintf(String, "DIM %d", gSubMenuSelection);
+            if (gIsInSubMenu)
+                BACKLIGHT_SetBrightness(gSubMenuSelection);
+            break;
         case MENU_ABR_MIN:
         case MENU_ABR_MAX:
             sprintf(String, "%d", gSubMenuSelection);
