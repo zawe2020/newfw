@@ -419,7 +419,15 @@ static bool graphWarmup = false; // hide the graph until the first sweep settles
 // One slot per entry of the built-in lists (CIV+MIL 387, MIL 230, CIV 163), so
 // no two entries (e.g. VHF 120 MHz and UHF 398 MHz noise) share a bin.
 #define CHAN_FLOOR_SLOTS 388
-static uint16_t chanFloorSlots[CHAN_FLOOR_SLOTS];
+static uint16_t chanFloorSlots[CHAN_FLOOR_SLOTS];   // per CHANNEL (not sweep position)
+static uint16_t peakCh = 0;          // channel of `peak` in a channel sweep
+static uint16_t sweepPeakCh = 0;     // channel of scanInfo.fPeak
+// Scan-to-main resume: keep the learned noise floors / skips of the same scan
+static bool     keepFloorsReq = false, keepFloorsNow = false;
+static uint8_t  handList = 0;
+static uint16_t handCh = 0;
+static void HotOwnerCheck(void);
+static void DecayStrikes(void);
 
 enum
 {
@@ -1833,6 +1841,7 @@ static void ResetPeak()
     peak.rssi = 0;
     peak.f = 0;
     peak.i = 0;
+    peakCh = 0;
 }
 
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
@@ -2065,12 +2074,16 @@ uint16_t GetRssi()
 // at the end of a sweep no longer opens the audio with no carrier present.
 static bool ConfirmPeakOpen(uint16_t openLevel)
 {
+    // Channel scans (lists, memories): the frequency is a known channel and
+    // every ms spent here is a ms nobody else is listened to: 3 x 10 ms.
+    const bool chan = scanSource == SCAN_SRC_CHANNELS;
+    const uint8_t dly = chan ? 10 : 20;
     SetF(peak.f);
-    SYSTEM_DelayMs(20);
+    SYSTEM_DelayMs(dly);
     uint16_t rssi2 = GetRssi();
-    SYSTEM_DelayMs(20);
+    SYSTEM_DelayMs(dly);
     uint16_t rssi3 = GetRssi();
-    SYSTEM_DelayMs(20);
+    SYSTEM_DelayMs(dly);
     uint16_t rssi4 = GetRssi();
 
     // The carrier must still be there, above the gate, and STABLE across the
@@ -2094,7 +2107,7 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     // 2 dB over 60 ms, which made the strict check reject real stations.
     // Aviation DX: a weak, far aircraft fades and flutters by more than 2 dB
     // over 60 ms - allow 4 dB there (DX is the "reach further" mode).
-    return (hi - lo) <= (IsSurveyPreset() ? 12 : AirDxOn() ? 8 : 4);
+    return (hi - lo) <= (IsSurveyPreset() ? 12 : AirDxOn() ? 8 : chan ? 6 : 4);
 }
 
 // Forget the sweep's current peak (and its sweep maximum), so the next
@@ -2347,7 +2360,11 @@ static void LoadScanChannels()
         scanChannelLastF  = ListAt((uint16_t)(scanListN - 1))->f;
         scanChannel = 0;
         scanChannelPending = false;
-        memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+        if (keepFloorsNow)
+            scanChannel = (handCh < scanListN) ? handCh : 0;   // resume there
+        else
+            memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+        HotOwnerCheck();
         return;
     }
 
@@ -2369,6 +2386,7 @@ static void LoadScanChannels()
 
     // A fresh list: forget the previous channel set's noise bins.
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+    HotOwnerCheck();
 }
 
 // Load the band entries stored in the last SPECTRUM_MAX_BANDS channel slots:
@@ -2549,6 +2567,7 @@ static void UpdateScanInfo()
         scanInfo.rssiMax = scanInfo.rssi;
         scanInfo.fPeak = NormalizeScanFrequency(scanInfo.f);
         scanInfo.iPeak = scanInfo.i;
+        sweepPeakCh = scanChannel;
     }
 
     if (scanInfo.rssi < scanInfo.rssiMin)
@@ -2569,7 +2588,7 @@ static uint16_t ScanFloorBase()
 {
     if (scanSource == SCAN_SRC_CHANNELS)
     {
-        const uint16_t bin = chanFloorSlots[peak.i % CHAN_FLOOR_SLOTS];
+        const uint16_t bin = chanFloorSlots[peakCh % CHAN_FLOOR_SLOTS];
         if (bin != 0)
             return bin;
     }
@@ -2610,6 +2629,7 @@ static void UpdatePeakInfoForce()
     peak.rssi = scanInfo.rssiMax;
     peak.f = scanInfo.fPeak;
     peak.i = scanInfo.iPeak;
+    peakCh = sweepPeakCh;
     AutoTriggerLevel();
 }
 
@@ -2725,11 +2745,16 @@ static void Measure()
     // slow IIR afterwards) so every channel is gated against its own noise.
     if (scanSource == SCAN_SRC_CHANNELS && currentState == SPECTRUM && rssi > 0)
     {
-        uint16_t *bin = &chanFloorSlots[(uint16_t)scanInfo.i % CHAN_FLOOR_SLOTS];
+        // Keyed by channel: a sweep restarts where the last one stopped, so
+        // sweep position i maps to a different channel after every lock
+        // (each channel was then gated against another channel's noise).
+        uint16_t *bin = &chanFloorSlots[scanChannel % CHAN_FLOOR_SLOTS];
         if (*bin == 0)
         {
-            if (!isListening)               // never adopt a carrier as noise
-                *bin = rssi;
+            // never adopt a carrier as noise: a first reading 6 dB over the
+            // sweep's noise is a signal - start from the sweep's noise
+            if (!isListening)
+                *bin = (scanFloor && rssi > scanFloor + 12u) ? scanFloor : rssi;
         }
         else if (isListening)
         {
@@ -2749,6 +2774,7 @@ static void RequestAutoTriggerRecalibration()
 
 static void RearmRuntimeState()
 {
+    keepFloorsNow = false;              // used by this session's init only
     settings.dbMin = -128;
     settings.dbMax = -97;
     memset(rssiHistory, 0, sizeof(rssiHistory));
@@ -4242,7 +4268,7 @@ static bool HandleUserInput()
     return true;
 }
 
-static void Scan()
+static bool Scan()
 {
     uint8_t slot = GetHistorySlot(scanInfo.i);
     const bool shared = scanInfo.measurementsCount > ARRAY_SIZE(rssiHistory);
@@ -4256,7 +4282,7 @@ static void Scan()
     {
         if (!shared)
             rssiHistory[slot] = RSSI_MAX_VALUE;
-        return;
+        return false;
     }
 
     // (a stale blank mark - e.g. an expired 30 s static skip - is
@@ -4266,6 +4292,7 @@ static void Scan()
         Measure();
         UpdateScanInfo();
     }
+    return true;
 }
 
 static void NextScanStep()
@@ -4328,6 +4355,8 @@ static bool NextScanStepInterlaced()
 
 static void FinalizeCompletedSweep()
 {
+    if (scanSource == SCAN_SRC_CHANNELS)
+        DecayStrikes();
     if (IsSurveyPreset())
     {
         for (uint8_t c = 0; c < 128; c++)
@@ -4550,6 +4579,164 @@ static uint8_t HandoffSource(void)
     return SCANHAND_SRC_NONE;
 }
 
+static bool HandoffToMain(void);
+
+// ---- Channel scans: open on the spot, revisit recently active channels ----
+// A list sweep used to open only at the END of each half-sweep, and only on
+// the sweep's single strongest reading: a short call heard early in the
+// sweep was confirmed up to a sweep later (often gone by then), a second
+// active channel in the same sweep was never opened, and a stale strong
+// peak blocked a new one for two half-sweeps. Now every channel opens the
+// moment it reads over its own gate. Channels that were just active (ATC:
+// the reply comes on the same frequency within seconds) are re-measured
+// between every HOT_EVERY list steps for 2 minutes. A channel that keeps
+// failing the confirmation (steady noise over the gate) is checked only
+// every other sweep (strikes).
+#define CH_STRIKES     4
+#define HOT_N          4
+#define HOT_EVERY      12
+#define HOT_KEEP_TICKS 12000u           // 120 s in 10 ms ticks
+static uint32_t strikeF[CH_STRIKES];
+static uint8_t  strikeN[CH_STRIKES];
+static uint32_t hotF[HOT_N], hotT[HOT_N];
+static uint16_t hotCh[HOT_N];
+static uint8_t  hotOwner = 0xFF, hotNext = 0, hotGap = 0;
+static uint16_t hotOwnerN = 0;
+
+static bool StruckOut(uint32_t f)
+{
+    for (uint8_t k = 0; k < CH_STRIKES; k++)
+        if (strikeN[k] && AbsDiff(strikeF[k], f) <= 100u)
+            return strikeN[k] >= 2;
+    return false;
+}
+
+static void Strike(uint32_t f, bool add)
+{
+    uint8_t w = 0;
+    for (uint8_t k = 0; k < CH_STRIKES; k++)
+    {
+        if (strikeN[k] && AbsDiff(strikeF[k], f) <= 100u)
+        {
+            if (!add)            strikeN[k] = 0;
+            else if (strikeN[k] < 3) strikeN[k]++;
+            return;
+        }
+        if (strikeN[k] < strikeN[w]) w = k;
+    }
+    if (add)
+    {
+        strikeF[w] = f;
+        strikeN[w] = 1;
+    }
+}
+
+static void DecayStrikes(void)
+{
+    for (uint8_t k = 0; k < CH_STRIKES; k++)
+        if (strikeN[k]) strikeN[k]--;
+}
+
+static void HotOwnerCheck(void)
+{
+    if (hotOwner != scanList || hotOwnerN != scanChannelCount)
+    {
+        memset(hotF, 0, sizeof(hotF));
+        hotOwner  = scanList;
+        hotOwnerN = scanChannelCount;
+    }
+}
+
+static void HotAdd(uint32_t f, uint16_t ch)
+{
+    uint8_t w = 0;
+    for (uint8_t k = 0; k < HOT_N; k++)
+    {
+        if (hotF[k] == f) { w = k; break; }
+        if (hotF[k] == 0 || (int32_t)(hotT[k] - hotT[w]) < 0) w = k;
+        if (hotF[w] == 0) break;
+    }
+    hotF[w]  = f;
+    hotCh[w] = ch;
+    hotT[w]  = gGlobalSysTickCounter;
+}
+
+// One channel reading against that channel's gate; on a confirmed carrier
+// it opens (listen, or hand-off to the main screen). True = opened.
+static bool ChannelTryOpen(uint32_t f, uint16_t rssi, uint16_t ch)
+{
+    if (rssi == 0 || rssi >= RSSI_MAX_VALUE || StruckOut(f))
+        return false;
+
+    const PeakInfo savedPeak = peak;
+    const uint16_t savedPeakCh = peakCh, savedCh = scanChannel;
+    peak.f = f;
+    peak.rssi = rssi;
+    peak.i = scanInfo.i;
+    peak.t = 0;
+    peakCh = ch;
+    uint16_t gate = ComputeTriggerLevel();
+    gate = (gate <= (uint16_t)(RSSI_MAX_VALUE - LISTEN_OPEN_HYST_RSSI))
+               ? (uint16_t)(gate + LISTEN_OPEN_HYST_RSSI) : RSSI_MAX_VALUE;
+    if (rssi < gate)
+    {
+        peak = savedPeak;
+        peakCh = savedPeakCh;
+        return false;
+    }
+
+    scanChannel = ch;                   // the opened channel (modulation, bins)
+    AutoTriggerLevel();
+    if (!TryOpenPeak())
+    {
+        Strike(f, true);
+        scanChannel = savedCh;
+        peak = savedPeak;
+        peakCh = savedPeakCh;
+        AutoTriggerLevel();
+        return false;
+    }
+    Strike(peak.f, false);
+    HotAdd(peak.f, ch);
+    if (HandoffToMain())
+        return true;
+    ToggleRX(true);
+    TuneToPeak();
+    return true;
+}
+
+// Between every HOT_EVERY list steps: re-measure the next recently active
+// channel. True = it opened.
+static bool HotCheck(void)
+{
+    if (++hotGap < HOT_EVERY)
+        return false;
+    hotGap = 0;
+    for (uint8_t n = 0; n < HOT_N; n++)
+    {
+        const uint8_t k = hotNext;
+        hotNext = (uint8_t)((hotNext + 1u) % HOT_N);
+        if (hotF[k] == 0)
+            continue;
+        if (gGlobalSysTickCounter - hotT[k] > HOT_KEEP_TICKS)
+        {
+            hotF[k] = 0;                // quiet for 2 minutes: drop it
+            continue;
+        }
+        if (hotF[k] == scanInfo.f || IsBlacklistedFreq(hotF[k]))
+            continue;
+        SetFScan(hotF[k]);
+        const uint16_t r = GetRssi();
+        return ChannelTryOpen(hotF[k], r, hotCh[k]);
+    }
+    return false;
+}
+
+void SPECTRUM_KeepFloorsOnce(void)
+{
+    keepFloorsReq = true;
+}
+
 static bool HandoffToMain(void)
 {
     const uint8_t src = HandoffSource();
@@ -4574,6 +4761,8 @@ static bool HandoffToMain(void)
                 break;
             }
 
+    handList = scanList;               // a resume of this scan keeps its floors
+    handCh   = scanChannel;            // and starts on this channel
     SpecSaveNow();                     // as on EXIT
 #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
     gEeprom.CURRENT_STATE = 0;
@@ -4586,7 +4775,15 @@ static bool HandoffToMain(void)
 
 static void UpdateScan()
 {
-    Scan();
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        if (HotCheck())
+            return;
+        if (Scan() && ChannelTryOpen(scanInfo.f, scanInfo.rssi, scanChannel))
+            return;
+    }
+    else
+        Scan();
 
 #if SPECTRUM_INTERLACE_LARGE_SWEEPS
     if (UseInterlacedSweep())
@@ -4725,7 +4922,8 @@ static void UpdateScan()
     preventKeypress = false;
 
     UpdatePeakInfo();
-    if (TryOpenPeak())
+    // (channel sweeps open per channel in ChannelTryOpen)
+    if (scanSource != SCAN_SRC_CHANNELS && TryOpenPeak())
     {
         if (HandoffToMain())
             return;
@@ -5136,11 +5334,20 @@ void APP_RunSpectrum()
     // fresh noise baseline for this session.
     SPECTRUM_LoadParams();
     manualSetFlag = false;
-    scanFloor = 0;
-    memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+    // Scan-to-main auto-resume of the same scan (seconds later): keep the
+    // learned noise floors and skips - relearning them started every resume
+    // with a deaf/false-open first sweep.
+    keepFloorsNow = keepFloorsReq && handList == scanList;
+    keepFloorsReq = false;
+    if (!keepFloorsNow)
+    {
+        scanFloor = 0;
+        memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+        memset(noiseSkipF, 0, sizeof(noiseSkipF));
+        memset(noiseSkipLevel, 0, sizeof(noiseSkipLevel));
+        memset(strikeN, 0, sizeof(strikeN));
+    }
     blacklistFreqsCount = 0;
-    memset(noiseSkipF, 0, sizeof(noiseSkipF));
-    memset(noiseSkipLevel, 0, sizeof(noiseSkipLevel));
     lastNoiseRelF = 0;
     confirmFailF = 0;
     bandMenuOpen = false;

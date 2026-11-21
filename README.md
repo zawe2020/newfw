@@ -26,11 +26,18 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
 - **Scan-to-main** (menu ScnMain, default on): CIV / MIL / CIV+MIL LIST,
   AIRBAND SCAN, MIL AIR SCAN and Close Call put a signal they find on the
   main screen (VFO frequency, AM/FM, filter, step; the channel name in the
-  second VFO line) and resume after 3 s without reception; any key stops
-  the auto-resume.
+  second VFO line) and resume after 3 s without reception (on the channel
+  that was heard, with the learned noise floors); any key stops the
+  auto-resume.
+- **List / memory-channel scans** open a channel the moment it reads over its
+  own noise gate (not at the end of the sweep), re-measure the last 4 active
+  channels between every 12 list steps for 2 minutes, and check a channel
+  that keeps failing the confirmation only every other sweep.
 - **AM**: the main screen uses the software AM gain servo (`ENABLE_AM_FIX`,
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
-  servo during airband locks.
+  servo during airband locks. The gate mutes 50 ms after the carrier drops
+  10 dB under its own level (carrier gone), else after 150 ms under the
+  floor-relative level.
 - Blocked everywhere: the radio's own spurs (24/26 MHz harmonics), the
   airband data link (ACARS 131.525/131.550/131.725/131.825, VDL
   136.700–136.975) and C2000/TETRA (380–385, 390–395 MHz), plus the user's

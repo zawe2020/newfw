@@ -48,7 +48,9 @@ static const t_gain_table gain_table[] = {
 #define AM_GATE_OPEN_MARGIN  20 // >10 dB above floor: open
 #define AM_GATE_CLOSE_MARGIN 12 // <6 dB above floor: start closing
 #define AM_GATE_ABS_HYST      8 // 4 dB hysteresis on the absolute level
-#define AM_GATE_HOLD_TICKS   30 // 300 ms below threshold before muting
+#define AM_GATE_HOLD_TICKS   15 // 150 ms below threshold before muting
+#define AM_GATE_DROP        20 // 10 dB under the carrier's own level ...
+#define AM_GATE_DROP_TICKS   5 // ... for 50 ms: the carrier is gone, mute
 #define AM_FLOOR_RISE         2 // floor may rise only 1 dB per 2 s window
 
 // Absolute open level (dBm) per SQL step: SQL1 -119 ... SQL5 -107 ... SQL9 -95.
@@ -71,6 +73,8 @@ static int16_t  gateTicks    = 0;       // hold accumulator
 static uint16_t noiseFloor   = 0;       // completed rolling-window RSSI min
 static uint16_t winMin       = 0xFFFF;  // current window min
 static uint8_t  winCount     = 0;       // window countdown (10 ms ticks)
+static uint16_t carLvl       = 0;       // carrier level while open (IIR)
+static uint8_t  dropTicks    = 0;       // time spent far under carLvl
 
 void AM_fix_init(void)
 {
@@ -151,15 +155,41 @@ static void AM_fix_noise_gate(uint16_t rssiNorm, uint8_t ticks)
     if (gateClosed) {
         if (r >= openLvl) {
             gateTicks = 0;
+            dropTicks = 0;
+            carLvl    = rssiNorm;
             AM_fix_mute_audio(false);
         }
-    } else {
-        if (r >= closeLvl) {
-            gateTicks = 0;              // carrier present: stay open
-        } else if ((gateTicks = (int16_t)(gateTicks + ticks)) >= AM_GATE_HOLD_TICKS) {
-            gateTicks = 0;
+        return;
+    }
+
+    // Carrier gone: AM speech never takes the in-band power below the bare
+    // carrier, so a reading 10 dB under the carrier's own level for 50 ms
+    // means the aircraft stopped transmitting. Mute at once (FM closes on
+    // its noise tail just as fast) instead of waiting for the floor-relative
+    // close - which after a frequency change could take seconds, because the
+    // fresh floor window had learned the carrier itself as "noise". The
+    // reading that tripped it IS the noise: adopt it as the floor.
+    if (carLvl != 0 && r + AM_GATE_DROP < (int16_t)carLvl) {
+        if ((dropTicks = (uint8_t)(dropTicks + ticks)) >= AM_GATE_DROP_TICKS) {
+            dropTicks  = 0;
+            gateTicks  = 0;
+            carLvl     = 0;
+            if (noiseFloor == 0 || rssiNorm < noiseFloor)
+                noiseFloor = rssiNorm;
+            winMin = 0xFFFF;
             AM_fix_mute_audio(true);
         }
+        return;
+    }
+    dropTicks = 0;
+
+    if (r >= closeLvl) {
+        gateTicks = 0;                  // carrier present: stay open
+        carLvl = carLvl ? (uint16_t)((carLvl * 3u + rssiNorm) / 4u) : rssiNorm;
+    } else if ((gateTicks = (int16_t)(gateTicks + ticks)) >= AM_GATE_HOLD_TICKS) {
+        gateTicks = 0;
+        carLvl    = 0;
+        AM_fix_mute_audio(true);
     }
 }
 
@@ -230,6 +260,8 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
         winMin     = 0xFFFF;
         winCount   = 200;
         gateTicks  = 0;
+        carLvl     = 0;
+        dropTicks  = 0;
     }
 
     uint16_t new_rssi = BK4819_GetRSSI();

@@ -8,6 +8,9 @@
 #ifdef ENABLE_FMRADIO
     #include "app/fm.h"
 #endif
+#ifdef ENABLE_AM_FIX
+    #include "driver/am_fix.h"
+#endif
 #include "frequencies.h"
 #include "functions.h"
 #include "misc.h"
@@ -108,7 +111,16 @@ void SCANHAND_Tick500ms(void)
         return;
     }
 
-    if (FUNCTION_IsRx()) {          // someone is talking: stay
+    // Someone is talking: stay. On AM the chip squelch can stay open on
+    // the noise once the servo has the gain back up; the AM noise gate is
+    // what decides whether there is a carrier.
+    bool busy = FUNCTION_IsRx();
+#ifdef ENABLE_AM_FIX
+    if (busy && gRxVfo && gRxVfo->Modulation == MODULATION_AM &&
+        gEeprom.SQUELCH_LEVEL != 0 && !AM_fix_GateIsOpen())
+        busy = false;
+#endif
+    if (busy) {
         hQuiet = 0;
         return;
     }
@@ -118,6 +130,8 @@ void SCANHAND_Tick500ms(void)
     const uint8_t src = hSource;
     hSource = SCANHAND_SRC_NONE;    // the scan re-arms it on its next hand-off
     hQuiet  = 0;
+    if (src != SCANHAND_SRC_CC)
+        SPECTRUM_KeepFloorsOnce();      // seconds later: the floors still hold
     switch (src) {
         case SCANHAND_SRC_CIV:     APP_RunCivListSpectrum();    break;
         case SCANHAND_SRC_MIL:     APP_RunMilListSpectrum();    break;
