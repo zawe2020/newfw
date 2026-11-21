@@ -30,9 +30,6 @@ static uint8_t     hQuiet   = 0;
 static const char *SourceName(uint8_t src)
 {
     switch (src) {
-        case SCANHAND_SRC_CIV:     return "CIV LIST";
-        case SCANHAND_SRC_MIL:     return "MIL LIST";
-        case SCANHAND_SRC_CIVMIL:  return "CIV+MIL";
         case SCANHAND_SRC_AIRBAND: return "AIRBAND";
         case SCANHAND_SRC_MILAIR:  return "MIL AIR";
         case SCANHAND_SRC_CC:      return "CLOSE CALL";
@@ -133,9 +130,6 @@ void SCANHAND_Tick500ms(void)
     if (src != SCANHAND_SRC_CC)
         SPECTRUM_KeepFloorsOnce();      // seconds later: the floors still hold
     switch (src) {
-        case SCANHAND_SRC_CIV:     APP_RunCivListSpectrum();    break;
-        case SCANHAND_SRC_MIL:     APP_RunMilListSpectrum();    break;
-        case SCANHAND_SRC_CIVMIL:  APP_RunCivMilListSpectrum(); break;
         case SCANHAND_SRC_AIRBAND: APP_RunAirbandSpectrum();    break;
         case SCANHAND_SRC_MILAIR:  APP_RunMilSpectrum();        break;
 #ifdef ENABLE_CLOSE_CALL

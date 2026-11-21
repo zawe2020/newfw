@@ -193,10 +193,11 @@ void SPECTRUM_AddUserBlock(uint32_t f);
 void APP_RunPmrSpectrum(void);
 void APP_RunUhfSpectrum(void);
 void APP_RunMilSpectrum(void);
-void APP_RunMilListSpectrum(void);
-void APP_RunCivListSpectrum(void);
-void APP_RunSatListSpectrum(void);
-void APP_RunCivMilListSpectrum(void);
+void APP_RunMemoryListScan(void);
+void APP_RunMilListScan(void);
+void APP_RunCivListScan(void);
+void APP_RunSatListScan(void);
+void APP_RunCivMilListScan(void);
 const char *SPECTRUM_KnownName(uint32_t f);
 // Scan-to-main: the next run of the same scan keeps its learned noise floors.
 void SPECTRUM_KeepFloorsOnce(void);

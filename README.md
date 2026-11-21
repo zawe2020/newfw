@@ -8,13 +8,19 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   RSSI sweep for the airband (AIR preset), a ±500 kHz peak search per
   capture, digital (DMR/TDMA) detection, tone display/tone squelch and a
   capture log.
-- **Spectrum scans** (Quick Menu): AIRBAND SCAN (118–136.675 MHz AM), MIL
-  AIR SCAN (225–400 MHz AM), CIV LIST (163 civil NL airband frequencies),
-  MIL LIST (230 military aviation frequencies, NL / NATO), CIV+MIL LIST
-  (both), SAT LIST (143 UHF SATCOM 25 kHz transponders, FM) - the lists show
-  the name of the last channel heard - PMR446, UHF survey, SATCOM, plus range / memory-channel / band
-  scans. Key 7 sets the scan speed; STAR/F the minimum dBm.
-- **Aviation scans** (AIRBAND, CIV LIST, MIL AIR, MIL LIST):
+- **List scans** open on the main screen from the Quick Menu for CIV LIST,
+  MIL LIST, CIV+MIL LIST, SAT LIST and CHANNEL SCAN (also F+7). The scan shows its
+  frequency, the current round's scanned and skipped channel counts, a
+  progress bar, and the last channel heard. The bar counts skipped entries
+  toward completing the round. On reception the scan pauses and then resumes
+  at the next pending channel in the same round. Key 7 cycles five saved speed
+  settings (NORMAAL, SNEL, SNELLER, SNELST, ULTRA). STAR/F adjust the minimum
+  dBm. EXIT returns to the normal VFO.
+  In CHANNEL SCAN the arrows select a memory list.
+- **Spectrum scans** in the Quick Menu include AIRBAND SCAN (118–136.675 MHz AM),
+  MIL AIR SCAN (225–400 MHz AM), PMR446, UHF survey, SATCOM, range and band
+  scans. Key 7 sets the scan speed and STAR/F adjust the minimum dBm.
+- **Aviation scans** (AIRBAND, CIV LIST, CIV+MIL LIST, MIL AIR, MIL LIST):
   - key 1 = DX: opens 6 dB lower, accepts a less steady level, holds longer;
   - key 6 = listen setting NORM (chip AGC) > KA (KA-52M V8 AGC tables) >
     KAF (fixed max gain) > AMF (the software AM gain servo);
@@ -23,8 +29,8 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
     dBm scale uses the calibration of the band being scanned (as the main
     S-meter does), not that of the band the VFO happens to be on;
   - spectrum settings are saved ~1 s after a change.
-- **Scan-to-main** (menu ScnMain, default on): CIV / MIL / CIV+MIL LIST,
-  AIRBAND SCAN, MIL AIR SCAN and Close Call put a signal they find on the
+- **Scan-to-main** (menu ScnMain, default on): AIRBAND SCAN, MIL AIR SCAN and
+  Close Call put a signal they find on the
   main screen (VFO frequency, AM/FM, filter, step; the channel name in the
   second VFO line) and resume after 3 s without reception (on the channel
   that was heard, with the learned noise floors); any key stops the
