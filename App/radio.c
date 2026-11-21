@@ -785,7 +785,11 @@ void RADIO_SetModulation(ModulationMode_t modulation)
             mod = BK4819_AF_FM;
             break;
         case MODULATION_AM:
-            mod = BK4819_AF_FM; // AM no longer needs special AF setting
+            // UV-K1: AF output "FM" + the AM demodulator enable REG_31<0>.
+            // Some UV-K5 V3 boards stay completely silent that way (not even
+            // noise): they need the classic BK4819 AF output "AM" (menu
+            // AmMode: K5 = AF AM only, K5+ = AF AM and REG_31<0>).
+            mod = gSetting_am_mode ? BK4819_AF_AM : BK4819_AF_FM;
             break;
         case MODULATION_USB:
             mod = BK4819_AF_BASEBAND2;
@@ -808,7 +812,10 @@ void RADIO_SetModulation(ModulationMode_t modulation)
         case MODULATION_AM:
         {
             uint16_t uVar1 = BK4819_ReadRegister(0x31);
-            BK4819_WriteRegister(0x31, uVar1 | 1); // AM Demodulation Enable
+            if (gSetting_am_mode == 1)
+                BK4819_WriteRegister(0x31, uVar1 & 0xfffe); // K5: AF AM path only
+            else
+                BK4819_WriteRegister(0x31, uVar1 | 1); // AM Demodulation Enable
             BK4819_WriteRegister(0x42, 0x6f5c);
             BK4819_WriteRegister(0x2a, 0x7434);
             BK4819_WriteRegister(0x4A, (reg_4A_cache & ~127U) | 60); // KA52M AM set

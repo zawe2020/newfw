@@ -59,6 +59,7 @@ const t_menu_item MenuList[] =
     {"Compnd",      MENU_COMPAND       },
     {"RxNR",        MENU_RXNR          },
     {"FmAFC",       MENU_FMAFC         },
+    {"AmMode",      MENU_AM_MODE       },
     {"Roger",       MENU_ROGER         },
     {"STE",         MENU_STE           },
     {"RP STE",      MENU_RP_STE        },
@@ -767,6 +768,9 @@ void UI_DisplayMenu(void)
                 break;
         case MENU_SET_AUD_AM:
                 strcpy(String, gSubMenu_SET_AUD_AM[gSubMenuSelection]);
+                break;
+        case MENU_AM_MODE:
+                strcpy(String, gSubMenuSelection == 2 ? "K5+" : gSubMenuSelection ? "K5" : "K1");
                 break;
 
         #ifdef ENABLE_FEAT_F4HWN_NARROWER

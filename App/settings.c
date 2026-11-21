@@ -55,6 +55,9 @@ void SETTINGS_InitEEPROM(void)
     gSetting_rx_nr  = (Data[6] == 0xFF) ? 0 : ((Data[6] >> 1) & 0x03);
     // bit 3: FM AFC OFF flag (0 = ON, so erased flash / older settings = ON)
     gSetting_fm_afc = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 3) & 0x01);
+    // bits 5..4: AM demod path (0 K1, 1 K5, 2 K5+); erased flash -> K1
+    gSetting_am_mode = (Data[6] == 0xFF) ? 0 : ((Data[6] >> 4) & 0x03);
+    if (gSetting_am_mode > 2) gSetting_am_mode = 0;
 
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);
@@ -427,7 +430,7 @@ void SETTINGS_SaveSettings(void)
     State[4] = gEeprom.KEY_LOCK;
     State[5] = (gEeprom.FlashlightOnRX ? 0x02 : 0x00);
     State[6] = (gSetting_rx_hpf & 0x01) | ((gSetting_rx_nr & 0x03) << 1) |
-               (gSetting_fm_afc ? 0x00 : 0x08);
+               (gSetting_fm_afc ? 0x00 : 0x08) | ((gSetting_am_mode & 0x03) << 4);
     State[7] = gEeprom.MIC_SENSITIVITY;
 
     // 0x0E78
