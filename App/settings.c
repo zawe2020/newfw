@@ -64,6 +64,8 @@ void SETTINGS_InitEEPROM(void)
     }
     // bit 6: scan-to-main OFF flag (0 = ON: erased flash / older settings = ON)
     gSetting_scan_main = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 6) & 0x01);
+    // bit 7 = AM RX expander ON (older saves: 0 = OFF, the new default)
+    gSetting_am_exp    = (Data[6] == 0xFF) ? 0 : ((Data[6] >> 7) & 0x01);
 
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);
@@ -71,6 +73,8 @@ void SETTINGS_InitEEPROM(void)
     gEeprom.BACKLIGHT_MIN         = (Data[0] >> 4) < gEeprom.BACKLIGHT_MAX ? (Data[0] >> 4) : 0;
     gEeprom.CHANNEL_DISPLAY_MODE  = (Data[1] < 4) ? Data[1] : MDF_NAME_FREQ;
     gEeprom.BATTERY_SAVE          = (Data[3] < 6) ? Data[3] : 4;
+    // 0x00A00A (spare): AM servo target, stored as -dBm 70..100
+    gSetting_am_target = (Data[2] >= 70 && Data[2] <= 100) ? -(int8_t)Data[2] : -89;
     gEeprom.BACKLIGHT_TIME        = (Data[5] < 62) ? Data[5] : 12;
     #ifdef ENABLE_FEAT_F4HWN_NARROWER
         gEeprom.TAIL_TONE_ELIMINATION = Data[6] & 0x01;
@@ -438,13 +442,15 @@ void SETTINGS_SaveSettings(void)
     State[6] = (gSetting_rx_hpf & 0x01) | ((gSetting_rx_nr & 0x03) << 1) |
                (gSetting_fm_afc ? 0x00 : 0x08) |
                ((gSetting_am_mode == 0 ? 3u : gSetting_am_mode == 2 ? 2u : 1u) << 4) |
-               (gSetting_scan_main ? 0x00 : 0x40);
+               (gSetting_scan_main ? 0x00 : 0x40) |
+               (gSetting_am_exp ? 0x80 : 0x00);
     State[7] = gEeprom.MIC_SENSITIVITY;
 
     // 0x0E78
     State = SecBuf + 0x8;
     State[0] = (gEeprom.BACKLIGHT_MIN << 4) + gEeprom.BACKLIGHT_MAX;
     State[1] = gEeprom.CHANNEL_DISPLAY_MODE;
+    State[2] = (uint8_t)(-gSetting_am_target);
     State[3] = gEeprom.BATTERY_SAVE;
     
     #ifdef ENABLE_FEAT_F4HWN

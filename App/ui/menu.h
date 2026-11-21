@@ -95,6 +95,8 @@ enum
     MENU_SET_AUD_AM,
     MENU_AM_MODE,
     MENU_SCAN_MAIN,
+    MENU_AM_TARGET,
+    MENU_AM_EXP,
     MENU_CALRST
 };
 

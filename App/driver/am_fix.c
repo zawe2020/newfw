@@ -4,6 +4,8 @@
 #include "radio.h"
 #include "functions.h"
 #include "settings.h"
+#include "misc.h"
+#include <string.h>
 
 // Software AM AGC ("am_fix"): the BK4819 is an FM chip and its built-in AGC
 // misbehaves in AM, causing weak-signal AM (airband) to be lost and strong
@@ -32,8 +34,24 @@ static const t_gain_table gain_table[] = {
 
 #define GAIN_TABLE_SIZE ((uint8_t)(sizeof(gain_table) / sizeof(gain_table[0])))
 
-// AM demodulator starts clipping above ~ -89 dBm (KA52 5.1.2 source value).
-#define DESIRED_RSSI ((int16_t)((-89 + 160) * 2))
+// AM demodulator starts clipping above ~ -89 dBm (KA52 5.1.2 source value):
+// an estimate that varies per radio (UV-K1 / UV-K5 V3) - menu AMTarg,
+// -100 .. -70 dBm, default -89.
+#define DESIRED_RSSI ((int16_t)(((int16_t)gSetting_am_target + 160) * 2))
+
+// Servo on the PEAK over 80 ms (as the ebc81 airband build): on an AM carrier
+// the RSSI follows the audio envelope. The servo used to steer on a 2-sample
+// (20 ms) average, so it rode the speech itself - gain down on the loud
+// syllables, back up in the quieter parts - pumping and distorting the
+// voice ("dull, hard to understand"). The 80 ms peak spans the audio band:
+// the loop sees carrier + modulation peaks, which is what must stay under the
+// clipping point. Cut at once when the peak is over the target; inside a
+// 8 dB deadband under it hold; further down raise one table step (2-3 dB)
+// per 80 ms (~30 dB/s), or jump when the level is 20 dB+ under (carrier gone).
+#define AM_PEAK_N         8
+#define AM_MARGIN_LO_DB   8
+#define AM_RAISE_TICKS    8
+#define AM_FAST_RAISE_DB  20
 
 // Never attenuate the front end below this gain (guards against collapse).
 #define AM_FIX_MIN_GAIN_DB (-40)
@@ -64,6 +82,8 @@ static uint8_t  gain_table_index       = 0;
 static uint8_t  gain_table_index_prev  = 0;
 static uint16_t prev_rssi              = 0;
 static uint16_t hold_counter           = 0;
+static uint16_t pkBuf[AM_PEAK_N];       // gain-normalised RSSI, last 80 ms
+static uint8_t  pkPos                  = 0;
 static bool     enabled                = false;
 static uint32_t lastFreq               = 0;
 
@@ -93,6 +113,8 @@ void AM_fix_init(void)
 void AM_fix_reset(void)
 {
     prev_rssi             = 0;
+    memset(pkBuf, 0, sizeof(pkBuf));
+    pkPos                 = 0;
     hold_counter          = 0;
     gain_table_index      = (uint8_t)(GAIN_TABLE_SIZE - 1);
     gain_table_index_prev = gain_table_index;
@@ -264,36 +286,44 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
         dropTicks  = 0;
     }
 
-    uint16_t new_rssi = BK4819_GetRSSI();
-    uint16_t rssi = (prev_rssi > 0) ? (uint16_t)((prev_rssi + new_rssi) / 2) : new_rssi;
-    prev_rssi = new_rssi;
+    // Every reading is referred back to 0 dB front-end gain (1 dB = 2
+    // counts) with the gain it was read at: averages and the peak window
+    // stay valid across gain changes (no double cut).
+    const int16_t currentGain = gain_table[gain_table_index].gain_dB;
+    int32_t n = (int32_t)BK4819_GetRSSI() - (int32_t)currentGain * 2;
+    if (n < 0)   n = 0;
+    if (n > 511) n = 511;
+    const uint16_t nNew = (uint16_t)n;
+    const uint16_t norm = (prev_rssi > 0) ? (uint16_t)((prev_rssi + nNew) / 2) : nNew;
+    prev_rssi = nNew;
+
+    pkBuf[pkPos] = nNew;
+    pkPos = (uint8_t)((pkPos + 1u) % AM_PEAK_N);
+    uint16_t pk = 0;
+    for (uint8_t k = 0; k < AM_PEAK_N; k++)
+        if (pkBuf[k] > pk) pk = pkBuf[k];
 
     hold_counter = (hold_counter > ticks) ? (uint16_t)(hold_counter - ticks) : 0;
 
-    int16_t diff_dB = ((int16_t)rssi - DESIRED_RSSI) / 2;
+    // peak as read at the current gain, against the target
+    const int16_t diff_dB = (int16_t)(((int16_t)pk + currentGain * 2 - DESIRED_RSSI) / 2);
 
-    // Target front-end gain: steer toward the level that keeps the AM detector
-    // just below clipping, bounded so the front end can never collapse.
-    int16_t currentGain = gain_table[gain_table_index].gain_dB;
-    int16_t desiredGain = currentGain - diff_dB;
-    if (desiredGain > 0)                   desiredGain = 0;
-    if (desiredGain < AM_FIX_MIN_GAIN_DB)  desiredGain = AM_FIX_MIN_GAIN_DB;
-
-    // Hysteresis: asymmetric. Strong signal (front end clipping) attacks
-    // immediately; raising gain reacts to small errors so fading stations
-    // recover fast; lowering gain still needs a healthy overshoot.
-    int16_t err_dB = diff_dB;
-    if (err_dB < 0) err_dB = -err_dB;
+    int16_t desiredGain = 0x7FFF;              // no change
     if (diff_dB > 0) {
-        hold_counter = 0;
-    } else if (err_dB < 2) {
-        hold_counter = 10;
+        desiredGain = (int16_t)(currentGain - diff_dB);          // cut at once
+    } else if (diff_dB < -AM_MARGIN_LO_DB && hold_counter == 0) {
+        if (diff_dB < -AM_FAST_RAISE_DB || gain_table_index < 2)
+            desiredGain = (int16_t)(currentGain - diff_dB - AM_MARGIN_LO_DB / 2);
+        else if (gain_table_index < GAIN_TABLE_SIZE - 1) {
+            gain_table_index++;                                   // one step up
+            hold_counter = AM_RAISE_TICKS;
+        }
     }
-    // else: keep existing hold (slow decay path) and wait for a strong error
 
-    if (hold_counter == 0) {
-        // Pick the entry (skipping the special rows 0-1, which include the
-        // -93 dB value) whose gain is closest to the target.
+    if (desiredGain != 0x7FFF) {
+        if (desiredGain > 0)                   desiredGain = 0;
+        if (desiredGain < AM_FIX_MIN_GAIN_DB)  desiredGain = AM_FIX_MIN_GAIN_DB;
+        // closest entry (skipping the special rows 0-1, -7 / -93 dB)
         uint8_t best    = gain_table_index;
         int16_t bestErr = 0x7FFF;
         for (uint8_t i = 2; i < GAIN_TABLE_SIZE; i++) {
@@ -305,22 +335,18 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
             }
         }
         if (best != gain_table_index) {
-            // Raising gain (weak signal): short 120 ms settle so weak carriers
-            // recover quickly. Lowering gain: conservative 300 ms settle.
-            const bool raising = gain_table[best].gain_dB > gain_table[gain_table_index].gain_dB;
-            gain_table_index = best;
-            hold_counter     = raising ? 7 : 20;
+            const bool raising = gain_table[best].gain_dB > currentGain;
+            // a cut only goes down, a raise only up
+            if (raising == (diff_dB < 0)) {
+                gain_table_index = best;
+                hold_counter     = raising ? AM_RAISE_TICKS : 30;   // 300 ms after a cut
+            }
         }
     }
 
     gain_table_index_prev = gain_table_index;
     BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
 
-    // Gate on the gain-normalised level (1 dB = 2 counts); `rssi` was read
-    // with the previous gain, so normalise with the gain that was active.
-    int32_t norm = (int32_t)rssi - (int32_t)currentGain * 2;
-    if (norm < 0)   norm = 0;
-    if (norm > 511) norm = 511;
     if (gate)
-        AM_fix_noise_gate((uint16_t)norm, ticks);
+        AM_fix_noise_gate(norm, ticks);
 }

@@ -754,7 +754,7 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
     if (gRxVfo != NULL) {
         const unsigned int comp =
             (modulation == MODULATION_FM && gRxVfo->Compander >= 2) ? gRxVfo->Compander :
-            (modulation == MODULATION_AM) ? 2 : 0;
+            (modulation == MODULATION_AM && gSetting_am_exp) ? 2 : 0;   // menu AmExp
         BK4819_SetCompander(comp);
     }
 
@@ -863,6 +863,9 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     
     BK4819_SetRegValue(afDacGainRegSpec, 0xF);
     BK4819_WriteRegister(BK4819_REG_3D, modulation == MODULATION_AM ? 0 : 0x2AAB);
+    // AM: shorter squelch open delay, so the first syllable of a short ATC
+    // call is not cut off (as the ebc81 airband build); FM keeps the stock 5.
+    BK4819_SetSquelchOpenDelay(modulation == MODULATION_AM ? 2 : 5);
     // AFC: USB on (as before); FM on when the FmAFC menu says so (KA-52M V8
     // enables FM AFC with range 2: off-frequency handhelds are pulled in and
     // sound cleaner); AM off; the SATCOM scan forces it on (Doppler).

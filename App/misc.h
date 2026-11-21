@@ -134,6 +134,8 @@ extern enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     extern uint8_t            gSetting_fm_afc;
     extern uint8_t            gSetting_am_mode;
     extern uint8_t            gSetting_scan_main;
+    extern int8_t             gSetting_am_target;
+    extern uint8_t            gSetting_am_exp;
     extern uint8_t            gSetting_satcom_afc;
     #ifdef ENABLE_FEAT_F4HWN_NARROWER
         extern bool               gSetting_set_nfm;

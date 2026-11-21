@@ -41,7 +41,11 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
   servo during airband locks. The gate mutes 50 ms after the carrier drops
   10 dB under its own level (carrier gone), else after 150 ms under the
-  floor-relative level.
+  floor-relative level. The servo steers on the peak over 80 ms (the RSSI of
+  an AM carrier follows the voice: steering on a 20 ms average pumped the
+  speech), cuts at once, raises ~30 dB/s; target menu AMTarg (-100..-70 dBm,
+  default -89). Menu AmExp: the RX expander on AM (default OFF). AM opens
+  with a shorter chip squelch delay (first syllable).
 - Blocked everywhere: the radio's own spurs (24/26 MHz harmonics), the
   airband data link (ACARS 131.525/131.550/131.725/131.825, VDL
   136.700–136.975) and C2000/TETRA (380–385, 390–395 MHz), plus the user's
