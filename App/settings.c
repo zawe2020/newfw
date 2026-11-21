@@ -69,7 +69,9 @@ void SETTINGS_InitEEPROM(void)
     // 0E78..0E7F
     PY25Q16_ReadBuffer(0x00A008, Data, 8);
     gEeprom.BACKLIGHT_MAX         = (Data[0] & 0xF) <= 10 ? (Data[0] & 0xF) : 10;
-    gEeprom.BACKLIGHT_MIN         = (Data[0] >> 4) < gEeprom.BACKLIGHT_MAX ? (Data[0] >> 4) : 0;
+    // BLMin = the AOD level; erased flash (reset): VAR_AOD_LEVEL (~40 %)
+    gEeprom.BACKLIGHT_MIN         = (Data[0] == 0xFF) ? VAR_AOD_LEVEL :
+                                    (Data[0] >> 4) < gEeprom.BACKLIGHT_MAX ? (Data[0] >> 4) : 0;
     gEeprom.CHANNEL_DISPLAY_MODE  = (Data[1] < 4) ? Data[1] : MDF_NAME_FREQ;
     gEeprom.BATTERY_SAVE          = (Data[3] < 6) ? Data[3] : 4;
     // 0x00A00A (spare): AM servo target, stored as -dBm 70..100

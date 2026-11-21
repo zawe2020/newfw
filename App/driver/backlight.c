@@ -248,6 +248,18 @@ void BACKLIGHT_SetBrightness(uint8_t targetIndex)
     gUpdateBacklight = true;
 }
 
+// Duty cycle of a brightness level in % (the levels are perceptual, not
+// linear: level 4 is 13 %, level 7 is 41 %).
+uint8_t BACKLIGHT_LevelPercent(uint8_t level)
+{
+#ifdef ENABLE_FEAT_F4HWN
+    if (level > 10) level = 10;
+    return (uint8_t)(((uint16_t)value[level] * 100u + 127u) / 255u);
+#else
+    return (uint8_t)(level * 10u);
+#endif
+}
+
 uint8_t BACKLIGHT_GetBrightness(void)
 {
     return currentIndex;

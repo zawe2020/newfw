@@ -508,7 +508,7 @@ void UI_DisplayMenu(void)
             if (gSubMenuSelection == 0)
                 strcpy(String, gSubMenu_OFF_ON[0]);
             else
-                sprintf(String, "DIM %d", gSubMenuSelection);
+                sprintf(String, "%d%%", BACKLIGHT_LevelPercent(gSubMenuSelection));
             if (gIsInSubMenu)
                 BACKLIGHT_SetBrightness(gSubMenuSelection);
             break;

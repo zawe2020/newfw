@@ -49,9 +49,10 @@ is not in the firmware: every radio keeps and uses its own.
 - **AM audio leveller** (menu AmBst, default ON): while a carrier is heard,
   the AF gain is raised by the dB the carrier sits under AMTarg (front end
   already at full gain: far aircraft), up to 16 dB, 1 dB per 50 ms.
-- **Always-on display** (menu AOD, OFF / DIM 1-9): after the light timeout
-  the screen stays lit at that dim level (it is BLMin) instead of going
-  dark; full brightness on a key and, switched on with it, on every call.
+- **Always-on display** (menu AOD, OFF / 3 % ... 78 %, the duty cycle of the
+  BLMin level): after the light timeout the screen stays lit at that level
+  instead of going dark; full brightness on a key and, switched on with
+  it, on every call. Reset default ~40 % (level 7).
 - **Close Call gate = Sql**: UP/DOWN set the radio's squelch level; the gate
   is that level's calibration open RSSI for the band in use.
 - **Scan-to-main** (menu ScnMain, default on): Close Call puts a signal it
