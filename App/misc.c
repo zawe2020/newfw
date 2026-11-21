@@ -59,6 +59,7 @@ enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     uint8_t       gSetting_am_speed  = 1;   // AM servo gain restore FAST/MED/SLOW (menu AMSpd)
     uint8_t       gSetting_am_boost  = 1;   // AM audio leveller for weak carriers (menu AmBst)
     uint8_t       gSetting_am_bw     = 0;   // AM RX filter 25k / 12.5k / 6.25k (menu AM BW)
+    bool          gCloseCallActive   = false; // Close Call screen: AM as V0.0.101
     bool          gListScanActive    = false; // main-screen list scanner running
     bool          gListScanSweeping  = false; // ... and sweeping (chip in sweep state)
     uint8_t       gSetting_scan_main = 1; // scans hand a signal to the main screen (menu ScnMain)

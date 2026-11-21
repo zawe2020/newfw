@@ -801,12 +801,13 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
     if (gRxVfo != NULL) {
         const unsigned int comp =
             (modulation == MODULATION_FM && gRxVfo->Compander >= 2) ? gRxVfo->Compander :
-            (modulation == MODULATION_AM && gSetting_am_exp) ? 2 : 0;   // menu AmNR
+            (modulation == MODULATION_AM && (gSetting_am_exp || gCloseCallActive)) ? 2 : 0;   // menu AmNR
         BK4819_SetCompander(comp);
     }
 
     const uint8_t nr = gSetting_rx_nr;
-    if (nr == 0 || modulation == MODULATION_AM)
+    // Close Call: as V0.0.101 (expander 1:2 on AM, RxNR on AM too)
+    if (nr == 0 || (modulation == MODULATION_AM && !gCloseCallActive))
         goto am_nr;                     // AM: menu AmNR below
 
     uint16_t r2b = BK4819_ReadRegister(0x2B);
@@ -828,7 +829,7 @@ am_nr:
     //   MID  : expander 1:3 + 300 Hz high-pass + 3 kHz low-pass
     //   HIGH : expander 1:4 + both filters + de-emphasis (treble cut: least
     //          hiss, somewhat duller voice)
-    if (modulation == MODULATION_AM && gSetting_am_exp) {
+    if (modulation == MODULATION_AM && gSetting_am_exp && !gCloseCallActive) {
         const uint8_t lvl = gSetting_am_exp;            // 1..3
         const uint16_t r28 = BK4819_ReadRegister(BK4819_REG_28);
         BK4819_WriteRegister(BK4819_REG_28,
@@ -934,8 +935,9 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     // AM: shorter squelch open delay, so the first syllable of a short ATC
     // call is not cut off (as the ebc81 airband build); FM keeps the stock 5.
     // (close delay: AM 2 as the ebc81 build; FM keeps our 3)
-    BK4819_SetSquelchDelays(modulation == MODULATION_AM ? 2 : 5,
-                            modulation == MODULATION_AM ? 2 : 3);
+    // (Close Call: 5 / 3 as V0.0.101)
+    const bool amFast = modulation == MODULATION_AM && !gCloseCallActive;
+    BK4819_SetSquelchDelays(amFast ? 2 : 5, amFast ? 2 : 3);
     // AFC: USB on (as before); FM on when the FmAFC menu says so (KA-52M V8
     // enables FM AFC with range 2: off-frequency handhelds are pulled in and
     // sound cleaner); AM off; the SATCOM scan forces it on (Doppler).

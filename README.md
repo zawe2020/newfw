@@ -54,12 +54,11 @@ is not in the firmware: every radio keeps and uses its own.
   BLMin level): after the light timeout the screen stays lit at that level
   instead of going dark; full brightness on a key and, switched on with
   it, on every call. Reset default ~40 % (level 7).
-- **Scan-to-main** (menu ScnMain, default on): Close Call puts a signal it
-  finds on the
-  main screen (VFO frequency, AM/FM, filter, step; the channel name in the
-  second VFO line) and resume after 3 s without reception (on the channel
-  that was heard, with the learned noise floors); any key stops the
-  auto-resume.
+- **Close Call** listens on its own screen, exactly as V0.0.101 (no hand-off
+  to the main screen; minimum dBm on UP/DOWN); on its screen the AM servo,
+  AM noise gate, chip squelch delays (5 / 3) and audio filters (expander
+  1:2, RxNR) run as in V0.0.101, the main screen and the list scanner use
+  the newer AM.
 - **List / memory-channel scans** open a channel the moment it reads over its
   own noise gate (not at the end of the sweep), re-measure the last 4 active
   channels between every 12 list steps for 2 minutes, and check a channel

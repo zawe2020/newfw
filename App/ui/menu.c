@@ -66,7 +66,6 @@ const t_menu_item MenuList[] =
     {"AMSpd",       MENU_AM_SPEED      },
     {"AM BW",       MENU_AM_BW         },
     {"AmBst",       MENU_AM_BOOST      },
-    {"ScnMain",     MENU_SCAN_MAIN     },
     {"Roger",       MENU_ROGER         },
     {"STE",         MENU_STE           },
     {"RP STE",      MENU_RP_STE        },

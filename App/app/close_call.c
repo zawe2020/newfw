@@ -27,7 +27,6 @@
 
 #include "close_call.h"
 #include "app/spectrum.h"
-#include "app/scanhand.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -1223,25 +1222,9 @@ static uint32_t CC_SnapToRaster(uint32_t f)
     return (d <= 150u) ? snapped : f;
 }
 
-static bool ccHandedOff = false;     // this session ended in a scan-to-main
-
 static void CC_LockOn(uint32_t freq)
 {
     freq = CC_SnapToRaster(freq);
-
-    // Scan-to-main (menu ScnMain): put the capture on the main screen (its
-    // receiver: AM servo, chip squelch) instead of listening here; the main
-    // screen resumes Close Call after a quiet spell (app/scanhand.c).
-    if (gSetting_scan_main) {
-        const bool airHand = CC_IsAirbandForFreq(freq);
-        ccHandedOff = true;
-        ccRunning   = false;
-        ccLocked    = false;
-        SCANHAND_Start(SCANHAND_SRC_CC, freq,
-                       airHand ? MODULATION_AM : MODULATION_FM,
-                       SPECTRUM_KnownName(freq));
-        return;
-    }
     ccFoundFreq = freq;
     ccKnownGood = freq;
     ccSeenFreq  = 0;
@@ -2660,7 +2643,7 @@ void APP_RunCloseCall(void)
 {
     if (ccRunning) return;
     ccRunning = true;
-    ccHandedOff = false;
+    gCloseCallActive = true;    // AM servo / gate / filters as V0.0.101
 
     // Preserve whatever the main app was doing.
     GUI_DisplayType_t previousScreen = gScreenToDisplay;
@@ -3217,21 +3200,19 @@ void APP_RunCloseCall(void)
     // Hits are NOT carried to the main screen (user request): put the user's
     // own VFO back exactly as it was (nothing of CC was written to flash), and
     // reload it so the receiver is rebuilt on the user's frequency.
-    // (Scan-to-main: the capture is meant to stay on the main screen.)
-    if (!ccHandedOff) {
-        gEeprom.TX_VFO                 = savedVfoIdx;
-        gEeprom.VfoInfo[savedVfoIdx]   = savedVfo;
-        gEeprom.ScreenChannel          = savedScreenCh;
-        gEeprom.MrChannel              = savedMrCh;
-        gEeprom.FreqChannel            = savedFreqCh;
-        if (ccTuned)
-            gVfoConfigureMode = VFO_CONFIGURE_RELOAD;
-    }
+    gEeprom.TX_VFO                 = savedVfoIdx;
+    gEeprom.VfoInfo[savedVfoIdx]   = savedVfo;
+    gEeprom.ScreenChannel          = savedScreenCh;
+    gEeprom.MrChannel              = savedMrCh;
+    gEeprom.FreqChannel            = savedFreqCh;
+    if (ccTuned)
+        gVfoConfigureMode = VFO_CONFIGURE_RELOAD;
 
     // Mute and restore whatever screen the caller had. When a lock was active
     // the app's reconfigure pass (above) rebuilds the full normal RX path on
     // the same carrier.
     CC_OpenAudio(false);
+    gCloseCallActive = false;
 
     // Always hand a clean receiver back: CC left REG_7E/10..13 at fixed max
     // gain and its own squelch thresholds. Force the AGC to be rebuilt and

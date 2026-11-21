@@ -149,7 +149,7 @@ static uint8_t StartIndex(void)
 
 static void ApplySquelchShift(bool owner)
 {
-    if (!sqlBaseValid)
+    if (!sqlBaseValid || gCloseCallActive)   // Close Call has its own squelch
         return;
     const int16_t shift = (enabled && owner)
         ? (int16_t)(-gain_table[gain_table_index].gain_dB * 2) : 0;
@@ -352,6 +352,106 @@ void AM_Fix_Process(uint32_t freq)
     AM_Fix_ProcessTicks(freq, 1, true);
 }
 
+// ---- Close Call: the servo and noise gate exactly as V0.0.101 ----------
+// (the Close Call screen worked best that way; the main screen and the list
+// scanner use the newer law above). Servo on the 2-sample average to the
+// AMTarg level, jump to the closest entry, holds 7 / 20 / 10 ticks; gate:
+// absolute level -122 + 3 x SQL dBm, 300 ms hold, no carrier-drop mute.
+static uint16_t legacyPrev = 0;
+
+static void LegacyGate(uint16_t rssiNorm, uint8_t ticks)
+{
+    if (gEeprom.SQUELCH_LEVEL == 0) {
+        gateTicks = 0;
+        AM_fix_mute_audio(false);
+        return;
+    }
+    if (rssiNorm < winMin) winMin = rssiNorm;
+    if (winCount <= ticks) {
+        if (winMin != 0xFFFF) {
+            if (noiseFloor == 0 || winMin <= noiseFloor)
+                noiseFloor = winMin;
+            else
+                noiseFloor = (uint16_t)(noiseFloor +
+                    ((winMin - noiseFloor) > AM_FLOOR_RISE ? AM_FLOOR_RISE : (winMin - noiseFloor)));
+        }
+        winMin   = 0xFFFF;
+        winCount = 200;
+    } else {
+        winCount = (uint8_t)(winCount - ticks);
+    }
+    const int16_t absOpen  = (int16_t)(((int16_t)(-122 + 3 * (int16_t)gEeprom.SQUELCH_LEVEL) + 160) * 2);
+    const int16_t absClose = (int16_t)(absOpen - AM_GATE_ABS_HYST);
+    int16_t openLvl  = absOpen;
+    int16_t closeLvl = absClose;
+    if (noiseFloor != 0) {
+        if ((int16_t)(noiseFloor + AM_GATE_OPEN_MARGIN)  > openLvl)  openLvl  = (int16_t)(noiseFloor + AM_GATE_OPEN_MARGIN);
+        if ((int16_t)(noiseFloor + AM_GATE_CLOSE_MARGIN) > closeLvl) closeLvl = (int16_t)(noiseFloor + AM_GATE_CLOSE_MARGIN);
+    }
+    const int16_t r = (int16_t)rssiNorm;
+    if (gateClosed) {
+        if (r >= openLvl) {
+            gateTicks = 0;
+            AM_fix_mute_audio(false);
+        }
+    } else if (r >= closeLvl) {
+        gateTicks = 0;
+    } else if ((gateTicks = (int16_t)(gateTicks + ticks)) >= 30) {   // 300 ms
+        gateTicks = 0;
+        AM_fix_mute_audio(true);
+    }
+}
+
+static void LegacyProcess(uint32_t freq, uint8_t ticks, bool gate)
+{
+    if (freq != lastFreq) {
+        lastFreq = freq;
+        AM_fix_reset();
+        legacyPrev = 0;
+        noiseFloor = 0;
+        winMin     = 0xFFFF;
+        winCount   = 200;
+        gateTicks  = 0;
+    }
+    const uint16_t new_rssi = BK4819_GetRSSI();
+    const uint16_t rssi = legacyPrev ? (uint16_t)((legacyPrev + new_rssi) / 2) : new_rssi;
+    legacyPrev = new_rssi;
+
+    hold_counter = (hold_counter > ticks) ? (uint16_t)(hold_counter - ticks) : 0;
+    const int16_t diff_dB = (int16_t)(((int16_t)rssi - DESIRED_RSSI) / 2);
+    const int16_t currentGain = gain_table[gain_table_index].gain_dB;
+    int16_t desiredGain = (int16_t)(currentGain - diff_dB);
+    if (desiredGain > 0)                   desiredGain = 0;
+    if (desiredGain < AM_FIX_MIN_GAIN_DB)  desiredGain = AM_FIX_MIN_GAIN_DB;
+    int16_t err_dB = diff_dB < 0 ? (int16_t)-diff_dB : diff_dB;
+    if (diff_dB > 0)
+        hold_counter = 0;
+    else if (err_dB < 2)
+        hold_counter = 10;
+    if (hold_counter == 0) {
+        uint8_t best = gain_table_index;
+        int16_t bestErr = 0x7FFF;
+        for (uint8_t i = 2; i < GAIN_TABLE_SIZE; i++) {
+            int16_t e = gain_table[i].gain_dB - desiredGain;
+            if (e < 0) e = -e;
+            if (e < bestErr) { bestErr = e; best = i; }
+        }
+        if (best != gain_table_index) {
+            const bool raising = gain_table[best].gain_dB > currentGain;
+            gain_table_index = best;
+            hold_counter     = raising ? 7 : 20;
+        }
+    }
+    gain_table_index_prev = gain_table_index;
+    BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
+
+    int32_t norm = (int32_t)rssi - (int32_t)currentGain * 2;
+    if (norm < 0)   norm = 0;
+    if (norm > 511) norm = 511;
+    if (gate)
+        LegacyGate((uint16_t)norm, ticks);
+}
+
 void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
 {
     if (!enabled) return;
@@ -359,6 +459,10 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
     // only the main screen's servo moves the main screen's squelch
     const bool owner = sqlOwner;
     sqlOwner = false;
+    if (gCloseCallActive) {             // Close Call: as V0.0.101
+        LegacyProcess(freq, ticks, gate);
+        return;
+    }
 
     if (freq != lastFreq) {
         lastFreq = freq;
