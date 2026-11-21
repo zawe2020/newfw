@@ -308,8 +308,10 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
             *pMax = 30;                 // -100 .. -70 dBm
             break;
         case MENU_AM_SPEED:
-        case MENU_AM_BW:
             *pMax = 2;
+            break;
+        case MENU_AM_BW:
+            *pMax = 3;
             break;
         case MENU_FMAFC:
             //*pMin = 0;

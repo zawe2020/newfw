@@ -1,7 +1,10 @@
 # newfw — UV-K1 RADIO (RX-only scanner firmware)
 
 Firmware for the Quansheng UV-K1 / UV-K5 V3 family (Puya PY32F071 + BK4829),
-built for listening and scanning. Boot screen: **UV-K1 RADIO**.
+built for listening and scanning. Two images with the same functions:
+**UV-K1** (boot screen UV-K1 RADIO) and **UV-K5V3** (UV-K5V3 RADIO); they
+differ only in name and reset defaults (`App/variant.h`). The calibration
+is not in the firmware: every radio keeps and uses its own.
 
 - **Receive only**: `ENABLE_RX_ONLY` is forced on; PTT never transmits.
 - **Close Call**: frequency-counter capture of nearby transmitters, with an
@@ -85,7 +88,10 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   FAST/MED/SLOW; a retune keeps the gain), the corrected gain-table entry 39
   (0x039F, -6 dB), the chip squelch (REG_78) shifted by the gain the servo
   takes away (antenna-referenced, no dropouts on cuts), menu AM BW
-  (25k / 12.5k / 6.25k, default 25k), AM squelch open/close delay 2/2, and
+  (AUTO / 25k / 12.5k / 6.25k, default AUTO: per band - civil airband
+  12.5k, mil UHF AM 25k; FM low-VHF / marine / SATCOM 25k, PMR / ham 12.5k,
+  set by the list scanner, Close Call, scan-to-main and a typed airband
+  frequency), AM squelch open/close delay 2/2, and
   airband defaults (a typed 108-137 MHz frequency selects AM + 8.33 kHz).
   Ours on top: the gain jumps back up when the level is 20 dB+ under the
   target (carrier gone).
@@ -103,10 +109,14 @@ sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-bu
 VER="$(tr -d '[:space:]' < VERSION)"
 cmake --preset S1K -B build/S1K -DVERSION_STRING_1="$VER" -DVERSION_STRING_2="$VER"
 cmake --build build/S1K -j
+cmake --preset K5V3 -B build/K5V3 -DVERSION_STRING_1="$VER" -DVERSION_STRING_2="$VER"
+cmake --build build/K5V3 -j
 ```
 
-Output: `build/S1K/firmware.bin` (the CI publishes it as
-`UV-K1-Firmware-<VERSION>.bin`). `compile-with-docker.sh` builds the same in
+Output: `build/S1K/firmware.bin` and `build/K5V3/firmware.bin` (the CI
+publishes them as `UV-K1-Firmware-<VERSION>.bin` and
+`UV-K5V3-Firmware-<VERSION>.bin`). Reset defaults: Sql 3, AmMode K5, AmNR
+MID, AmBst ON, AMTarg -89, AM BW AUTO. `compile-with-docker.sh` builds the same in
 the Docker image from `Dockerfile`; `flash.py` / `Load_USB.sh` flash a `.bin`
 over the serial bootloader (port in `.env`).
 

@@ -70,6 +70,10 @@ if(ENABLE_FEAT_F4HWN)
     )
 endif()
 
+if(RADIO_K5V3)
+    target_compile_definitions(App INTERFACE RADIO_K5V3)
+endif()
+
 target_compile_definitions(App INTERFACE 
     "AUTHOR_STRING=\"${AUTHOR_STRING}\""
     "VERSION_STRING=\"${VERSION_STRING}\""

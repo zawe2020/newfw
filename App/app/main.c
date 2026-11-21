@@ -747,6 +747,7 @@ static void MAIN_Key_MENU(bool bKeyPressed, bool bKeyHeld)
                 // channel designator (118.005 / .010 / .015) lands on its carrier.
                 if (frequency >= 10800000u && frequency <= 13700000u) {
                     gTxVfo->Modulation = MODULATION_AM;
+                    gTxVfo->CHANNEL_BANDWIDTH = RADIO_BestBandwidth(frequency, MODULATION_AM);
                     if (gTxVfo->STEP_SETTING != STEP_8_33kHz) {
                         gTxVfo->STEP_SETTING  = STEP_8_33kHz;
                         gTxVfo->StepFrequency = gStepFrequencyTable[STEP_8_33kHz];

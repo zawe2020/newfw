@@ -1,6 +1,7 @@
 {
   "version": 3,
-  "configurePresets": [{
+  "configurePresets": [
+    {
       "name": "default",
       "hidden": true,
       "generator": "Ninja",
@@ -70,7 +71,7 @@
       "name": "NC4K",
       "inherits": "default",
       "cacheVariables": {
-        "ENABLE_LARGE_HISTORY":true,
+        "ENABLE_LARGE_HISTORY": true,
         "ENABLE_4096": true,
         "EDITION_STRING": "NC 4K"
       }
@@ -104,6 +105,14 @@
         "ENABLE_10K": true,
         "EDITION_STRING": "10K"
       }
+    },
+    {
+      "name": "K5V3",
+      "inherits": "S1K",
+      "cacheVariables": {
+        "RADIO_K5V3": true,
+        "AUTHOR_STRING_2": "UV-K5V3"
+      }
     }
   ],
   "buildPresets": [
@@ -122,6 +131,10 @@
     {
       "name": "S10K",
       "configurePreset": "S10K"
+    },
+    {
+      "name": "K5V3",
+      "configurePreset": "K5V3"
     }
   ]
 }

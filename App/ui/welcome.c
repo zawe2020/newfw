@@ -14,6 +14,7 @@
  *     limitations under the License.
  */
 
+#include "variant.h"
 #include <string.h>
 #include "driver/py25q16.h"
 #include "driver/st7565.h"
@@ -76,7 +77,7 @@ void UI_DisplayWelcome(void)
         return;
     }
     // CHANNEL_LOCATION
-    UI_PrintString("UV-K1 RADIO", 0, 127, 2, 10);
+    UI_PrintString(RADIO_NAME, 0, 127, 2, 10);
 
     ST7565_BlitStatusLine();
     ST7565_BlitFullScreen();

@@ -997,9 +997,30 @@ uint8_t RADIO_GetAMFilterBandwidth(const VFO_Info_t *pVfo)
     // 6.25 kHz. 25k (default): far, wide carriers are not clipped;
     // 12.5k / 6.25k: dense 8.33 kHz areas or a splattering neighbour (narrower
     // filter = duller audio).
-    (void)pVfo;
-    return gSetting_am_bw == 2 ? BK4819_FILTER_BW_NARROWER :
-           gSetting_am_bw == 1 ? BK4819_FILTER_BW_NARROW   : BK4819_FILTER_BW_WIDE;
+    // AUTO (default): the channel's own bandwidth, which the scanners, Close
+    // Call and a typed airband frequency set per band (RADIO_BestBandwidth).
+    if (gSetting_am_bw == 0)
+        return (pVfo->CHANNEL_BANDWIDTH == BANDWIDTH_NARROW) ? BK4819_FILTER_BW_NARROW
+                                                             : BK4819_FILTER_BW_WIDE;
+    return gSetting_am_bw == 3 ? BK4819_FILTER_BW_NARROWER :
+           gSetting_am_bw == 2 ? BK4819_FILTER_BW_NARROW   : BK4819_FILTER_BW_WIDE;
+}
+
+// The RX filter that suits a found frequency (list scanner, Close Call,
+// scan-to-main, a typed airband frequency):
+//   AM civil airband 108-137 (8.33 kHz grid) 12.5k: less hiss and less
+//      splatter from the neighbours; other AM (mil UHF, 25 kHz grid) 25k;
+//   FM low-VHF tactical (< 108), marine 156-163, UHF SATCOM 243-270
+//      (25 kHz channels, Doppler) 25k; PMR446, ham, business 12.5k.
+uint8_t RADIO_BestBandwidth(uint32_t f, ModulationMode_t mod)
+{
+    if (mod == MODULATION_AM)
+        return (f >= 10800000u && f <= 13700000u) ? BANDWIDTH_NARROW : BANDWIDTH_WIDE;
+    if (f < 10800000u ||
+        (f >= 15600000u && f <= 16300000u) ||
+        (f >= 24300000u && f <= 27000000u))
+        return BANDWIDTH_WIDE;
+    return BANDWIDTH_NARROW;
 }
 
 void RADIO_SetVfoState(VfoState_t State)

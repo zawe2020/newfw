@@ -140,6 +140,7 @@ void     RADIO_SetupAGC(bool listeningAM, bool disable);
 void     RADIO_InvalidateAGC(void);
 uint8_t  RADIO_SqlThreshold(uint32_t f, uint8_t which, bool am);
 uint8_t  RADIO_AmSqlRssi(uint8_t level, bool close);
+uint8_t  RADIO_BestBandwidth(uint32_t f, ModulationMode_t mod);
 uint8_t  RADIO_GetAMFilterBandwidth(const VFO_Info_t *pVfo);
 void     RADIO_SetModulation(ModulationMode_t modulation);
 void     RADIO_ApplyRxAudioFilters(ModulationMode_t modulation);

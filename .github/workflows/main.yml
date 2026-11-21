@@ -21,22 +21,25 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-build
 
-    - name: Compile UV-K1 firmware (1K)
+    - name: Compile UV-K1 and UV-K5 V3 firmware (1K)
       run: |
         VER="$(tr -d '[:space:]' < VERSION)"
         echo "VER=$VER" >> "$GITHUB_ENV"
         mkdir -p out
-        for p in S1K; do
-          cmake --preset "$p" -B "build/$p" -DVERSION_STRING_1="$VER" -DVERSION_STRING_2="$VER"
-          cmake --build "build/$p" -j
-          cp "build/$p/firmware.bin" "out/UV-K1-Firmware-${VER}.bin"
+        # same functions, own name / reset defaults (App/variant.h); each
+        # radio keeps its own calibration
+        for p in S1K:UV-K1 K5V3:UV-K5V3; do
+          preset="${p%%:*}"; name="${p##*:}"
+          cmake --preset "$preset" -B "build/$preset" -DVERSION_STRING_1="$VER" -DVERSION_STRING_2="$VER"
+          cmake --build "build/$preset" -j
+          cp "build/$preset/firmware.bin" "out/${name}-Firmware-${VER}.bin"
         done
         ls -l out
 
     - name: Upload firmware artifact
       uses: actions/upload-artifact@v4
       with:
-        name: UV-K1-Firmware
+        name: UV-K1-UV-K5V3-Firmware
         path: out/*.bin
 
     - name: Publish GitHub release
@@ -44,7 +47,7 @@ jobs:
       uses: softprops/action-gh-release@v2
       with:
         tag_name: ${{ env.VER }}
-        name: UV-K1 Firmware ${{ env.VER }}
+        name: UV-K1 / UV-K5V3 Firmware ${{ env.VER }}
         target_commitish: ${{ github.sha }}
         files: out/*.bin
         generate_release_notes: true

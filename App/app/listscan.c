@@ -221,7 +221,7 @@ static uint8_t StepFor(uint32_t f, ModulationMode_t m)
 {
     if (m == MODULATION_AM)
         return (f >= 10800000u && f <= 13700000u) ? STEP_8_33kHz : STEP_25kHz;
-    return STEP_12_5kHz;
+    return (RADIO_BestBandwidth(f, m) == BANDWIDTH_WIDE) ? STEP_25kHz : STEP_12_5kHz;
 }
 
 // Put f on the main screen: the VFO (RAM) and the full RX setup.
@@ -231,8 +231,7 @@ static void Tune(uint32_t f)
     const ModulationMode_t m = ModFor(f);
     RADIO_InitInfo(v, FREQ_CHANNEL, f);
     v->Modulation        = m;
-    v->CHANNEL_BANDWIDTH = (m == MODULATION_AM || f < 10800000u || lsSrc == LISTSCAN_SRC_SAT)
-                               ? BANDWIDTH_WIDE : BANDWIDTH_NARROW;
+    v->CHANNEL_BANDWIDTH = RADIO_BestBandwidth(f, m);   // per band (AM BW AUTO)
     v->STEP_SETTING      = StepFor(f, m);
     v->StepFrequency     = gStepFrequencyTable[v->STEP_SETTING];
     RADIO_ConfigureSquelchAndOutputPower(v);

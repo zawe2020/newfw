@@ -15,6 +15,7 @@
  *     limitations under the License.
  */
 
+#include "variant.h"
 #include <string.h>
 #include "frequencies.h"
 #include "radio.h"
@@ -44,7 +45,7 @@ void SETTINGS_InitEEPROM(void)
     if (gSetting_set_audio_fm == 0) gSetting_set_audio_fm = 5; // old FLAT default -> new SOFT default
     gSetting_set_audio_am = (((Data[0] >> 4) & 0x0F) < 4) ? ((Data[0] >> 4) & 0x0F) : 1;
     if (gSetting_set_audio_am == 1) gSetting_set_audio_am = 3; // old STOCK default -> new DEEP default
-    gEeprom.SQUELCH_LEVEL        = (Data[1] < 10) ? Data[1] : 1;   // 0 (= open) is a valid saved value
+    gEeprom.SQUELCH_LEVEL        = (Data[1] < 10) ? Data[1] : VAR_SQL;   // 0 (= open) is a valid saved value
     gEeprom.TX_TIMEOUT_TIMER     = (Data[2] > 4 && Data[2] < 180) ? Data[2] : 11;
     gEeprom.SCRAMBLING_TYPE      = (Data[3] > 0 && Data[3] < 11) ? Data[3] : 0;
     gEeprom.KEY_LOCK             = (Data[4] <  2) ? Data[4] : false;
@@ -60,7 +61,7 @@ void SETTINGS_InitEEPROM(void)
     // 10 = K5+, 11 = K1; erased flash and older settings (00) -> K5
     {
         static const uint8_t amFromStored[4] = {1, 1, 2, 0};
-        gSetting_am_mode = (Data[6] == 0xFF) ? 1 : amFromStored[(Data[6] >> 4) & 0x03];
+        gSetting_am_mode = (Data[6] == 0xFF) ? VAR_AM_MODE : amFromStored[(Data[6] >> 4) & 0x03];
     }
     // bit 6: scan-to-main OFF flag (0 = ON: erased flash / older settings = ON)
     gSetting_scan_main = (Data[6] == 0xFF) ? 1 : !((Data[6] >> 6) & 0x01);
@@ -72,15 +73,20 @@ void SETTINGS_InitEEPROM(void)
     gEeprom.CHANNEL_DISPLAY_MODE  = (Data[1] < 4) ? Data[1] : MDF_NAME_FREQ;
     gEeprom.BATTERY_SAVE          = (Data[3] < 6) ? Data[3] : 4;
     // 0x00A00A (spare): AM servo target, stored as -dBm 70..100
-    gSetting_am_target = (Data[2] >= 70 && Data[2] <= 100) ? -(int8_t)Data[2] : -89;
+    gSetting_am_target = (Data[2] >= 70 && Data[2] <= 100) ? -(int8_t)Data[2] : VAR_AM_TARGET;
     // 0x00A00C (spare): AMSpd bits 0-1, AM BW bits 2-3 (0xFF = defaults)
     gSetting_am_speed  = (Data[4] == 0xFF || (Data[4] & 3u) > 2) ? 1 : (Data[4] & 3u);
-    gSetting_am_bw     = (Data[4] == 0xFF || ((Data[4] >> 2) & 3u) > 2) ? 0 : ((Data[4] >> 2) & 3u);
-    gSetting_am_boost  = (Data[4] >> 4) & 1u;      // bit 4: AmBst ON (older saves / 0xFF: ON)
-    // bits 5-6: AmNR, stored 3 = LOW (older saves / 0xFF), 2 = MID,
-    // 1 = HIGH, 0 = OFF
+    // AM BW: 0 AUTO (default), 1 25k, 2 12.5k, 3 6.25k; stored 0 = AUTO (also
+    // the 25k that V0.0.112-119 saved), 1 = 12.5k, 2 = 6.25k, 3 = 25k
     {
-        static const uint8_t nrFromStored[4] = {0, 3, 2, 1};
+        static const uint8_t bwFromStored[4] = {0, 2, 3, 1};
+        gSetting_am_bw = (Data[4] == 0xFF) ? 0 : bwFromStored[(Data[4] >> 2) & 3u];
+    }
+    gSetting_am_boost  = (Data[4] >> 4) & 1u;      // bit 4: AmBst ON (older saves / 0xFF: ON)
+    // bits 5-6: AmNR, stored 3 = MID (default: erased flash after a reset,
+    // and older saves), 2 = LOW, 1 = HIGH, 0 = OFF
+    {
+        static const uint8_t nrFromStored[4] = {0, 3, 1, 2};
         gSetting_am_exp = nrFromStored[(Data[4] >> 5) & 3u];
     }
     gEeprom.BACKLIGHT_TIME        = (Data[5] < 62) ? Data[5] : 12;
@@ -459,10 +465,11 @@ void SETTINGS_SaveSettings(void)
     State[1] = gEeprom.CHANNEL_DISPLAY_MODE;
     State[2] = (uint8_t)(-gSetting_am_target);
     {
-        static const uint8_t nrToStored[4] = {0, 3, 2, 1};
+        static const uint8_t nrToStored[4] = {0, 2, 3, 1};
+        static const uint8_t bwToStored[4] = {0, 3, 1, 2};
         State[4] = (uint8_t)(0x80u | ((uint8_t)nrToStored[gSetting_am_exp & 3u] << 5) |
                              (gSetting_am_boost ? 0x10u : 0u) |
-                             (gSetting_am_speed & 3u) | ((gSetting_am_bw & 3u) << 2));
+                             (gSetting_am_speed & 3u) | ((uint8_t)bwToStored[gSetting_am_bw & 3u] << 2));
     }
     State[3] = gEeprom.BATTERY_SAVE;
     

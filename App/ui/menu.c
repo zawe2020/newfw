@@ -14,6 +14,7 @@
  *     limitations under the License.
  */
 
+#include "variant.h"
 #include <string.h>
 #include <stdlib.h>
 #include "../app/menu.h"
@@ -800,7 +801,8 @@ void UI_DisplayMenu(void)
                 strcpy(String, gSubMenuSelection == 0 ? "FAST" : gSubMenuSelection == 1 ? "MED" : "SLOW");
                 break;
         case MENU_AM_BW:
-                strcpy(String, gSubMenuSelection == 0 ? "25k" : gSubMenuSelection == 1 ? "12.5k" : "6.25k");
+                strcpy(String, gSubMenuSelection == 0 ? "AUTO" : gSubMenuSelection == 1 ? "25k" :
+                               gSubMenuSelection == 2 ? "12.5k" : "6.25k");
                 break;
         case MENU_AM_MODE:
                 strcpy(String, gSubMenuSelection == 2 ? "K5+" : gSubMenuSelection ? "K5" : "K1");
@@ -929,7 +931,7 @@ void UI_DisplayMenu(void)
         for (uint8_t i = 51; i <= 127; i += 2) {
             UI_DrawLineBuffer(gFrameBuffer, i, 44, i, 44, 1); // Hory X
         }
-    GUI_DisplaySmallestDark(" UV-K1 RADIO ", 55, 48, false, true);
+    GUI_DisplaySmallestDark(" " RADIO_NAME " ", 55, 48, false, true);
 
     ST7565_BlitFullScreen();
 }

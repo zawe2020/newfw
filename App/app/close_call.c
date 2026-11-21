@@ -1302,7 +1302,7 @@ static void CC_LockOn(uint32_t freq)
     VFO_Info_t *vfo = &gEeprom.VfoInfo[gEeprom.TX_VFO];
     RADIO_InitInfo(vfo, FREQ_CHANNEL, freq);
     vfo->Modulation        = air ? MODULATION_AM : MODULATION_FM;
-    vfo->CHANNEL_BANDWIDTH = air ? BK4819_FILTER_BW_WIDE : BK4819_FILTER_BW_NARROW;
+    vfo->CHANNEL_BANDWIDTH = RADIO_BestBandwidth(freq, vfo->Modulation);   // per band
     gEeprom.ScreenChannel = FREQ_CHANNEL;
     gEeprom.MrChannel     = FREQ_CHANNEL;
     ccTuned = true;
