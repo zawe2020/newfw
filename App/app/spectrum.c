@@ -413,6 +413,7 @@ static uint16_t scanFloor = 0;
 static ModulationMode_t scanBaseModulation = MODULATION_FM; // VFO demod at entry
 static bool graphWarmup = false; // hide the graph until the first sweep settles
 static uint8_t warmCount = 0;     // channel sweeps: settled readings so far
+static uint32_t warmStartTick = 0; // graph hidden at most 3 s after entry
 
 // Per-position noise bins for the channel sweep (position = i & 127): each
 // channel is gated against its OWN noise instead of the average of the whole
@@ -2786,6 +2787,7 @@ static void RearmRuntimeState()
     settings.dbMin = -128;
     settings.dbMax = -97;
     warmCount = 0;
+    warmStartTick = gGlobalSysTickCounter;
     memset(rssiHistory, 0, sizeof(rssiHistory));
     memset(peakHoldY,   PEAK_HOLD_INIT, sizeof(peakHoldY));
     memset(peakHoldAge, 0,              sizeof(peakHoldAge));
@@ -4071,7 +4073,10 @@ static void RenderSpectrum()
 
     // The graph stays hidden until the first sweep has completed: the very
     // first measurements run while the RX chain is still settling and used
-    // to paint the whole screen at the top for a few seconds.
+    // to paint the whole screen at the top for a few seconds. Never longer
+    // than 3 s, whatever keeps the sweep from completing (opens, hand-offs).
+    if (graphWarmup && gGlobalSysTickCounter - warmStartTick > 300u)
+        graphWarmup = false;
     if (!graphWarmup)
     {
         uint16_t steps = scanInfo.measurementsCount ? scanInfo.measurementsCount
