@@ -17,7 +17,6 @@
 #ifndef UI_MAIN_H
 #define UI_MAIN_H
 
-#include <stdbool.h>
 #include <stdint.h>
 
 enum center_line_t {
@@ -46,21 +45,8 @@ void UI_DisplayAudioBar(void);
 void UI_DisplayAudioScope(void);
 #endif
 void UI_MAIN_TimeSlice500ms(void);
+void UI_MAIN_RefreshScanProgress(void);
 void UI_DisplayMain(void);
-
-typedef struct {
-    const char *list;
-    const char *speed;
-    const char *lastChannel;
-    const char *settings;
-    uint32_t frequency;
-    uint16_t processed;
-    uint16_t skipped;
-    uint16_t total;
-    bool receiving;
-} UI_MainListScan_t;
-
-void UI_DisplayMainListScan(const UI_MainListScan_t *scan);
 
 #ifdef ENABLE_AGC_SHOW_DATA
 void UI_MAIN_PrintAGC(bool force);

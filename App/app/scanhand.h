@@ -12,6 +12,9 @@
 enum
 {
     SCANHAND_SRC_NONE = 0,
+    SCANHAND_SRC_CIV,          // CIV LIST
+    SCANHAND_SRC_MIL,          // MIL LIST
+    SCANHAND_SRC_CIVMIL,       // CIV+MIL LIST
     SCANHAND_SRC_AIRBAND,      // AIRBAND SCAN
     SCANHAND_SRC_MILAIR,       // MIL AIR SCAN
     SCANHAND_SRC_CC,           // Close Call

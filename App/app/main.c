@@ -219,7 +219,8 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
 
         case KEY_7:
             // F+7: channel scan (memory channels of the active scan list).
-            APP_RunMemoryListScan();
+            SPECTRUM_SetScanSource(1);
+            APP_RunSpectrum();
             gRequestDisplayScreen = DISPLAY_MAIN;
             break;
 
@@ -623,16 +624,16 @@ static bool MAIN_QuickMenu(void)
             APP_RunAirbandSpectrum();
             break;
         case 1:
-            APP_RunCivListScan();
+            APP_RunCivListSpectrum();
             break;
         case 2:
             APP_RunMilSpectrum();
             break;
         case 3:
-            APP_RunMilListScan();
+            APP_RunMilListSpectrum();
             break;
         case 4:
-            APP_RunCivMilListScan();
+            APP_RunCivMilListSpectrum();
             break;
         case 5:
             APP_RunPmrSpectrum();
@@ -651,7 +652,8 @@ static bool MAIN_QuickMenu(void)
     switch (sel) {
         case 0:
             // CHANNEL SCAN: sweep the memory channels of the active list.
-            APP_RunMemoryListScan();
+            SPECTRUM_SetScanSource(1);
+            APP_RunSpectrum();
             break;
         case 1:
             // BAND SCAN: sweep the stored band entries.
@@ -666,7 +668,7 @@ static bool MAIN_QuickMenu(void)
             APP_RunSatcomSpectrum();
             break;
         case 4:
-            APP_RunSatListScan();
+            APP_RunSatListSpectrum();
             break;
         case 5:
 #ifdef ENABLE_CLOSE_CALL

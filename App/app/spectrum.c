@@ -413,6 +413,7 @@ static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 static uint16_t scanFloor = 0;
 static ModulationMode_t scanBaseModulation = MODULATION_FM; // VFO demod at entry
 static bool graphWarmup = false; // hide the graph until the first sweep settles
+static uint8_t warmCount = 0;     // channel sweeps: settled readings so far
 static uint32_t warmStartTick = 0; // graph hidden at most 3 s after entry
 
 // Per-position noise bins for the channel sweep (position = i & 127): each
@@ -426,8 +427,10 @@ static uint16_t peakCh = 0;          // channel of `peak` in a channel sweep
 static uint16_t sweepPeakCh = 0;     // channel of scanInfo.fPeak
 // Scan-to-main resume: keep the learned noise floors / skips of the same scan
 static bool     keepFloorsReq = false, keepFloorsNow = false;
-static void ResetListHistory(void);
-static void ReleaseListen(void);
+static uint8_t  handList = 0;
+static uint16_t handCh = 0;
+static void HotOwnerCheck(void);
+static void DecayStrikes(void);
 
 enum
 {
@@ -524,10 +527,14 @@ static bool IsSurveyPreset(void)
 
 
 
+// UHF SCAN speed test (keys 1/7): the settle wait per sweep step, as the
+// max number of glitch-counter polls before the RSSI read. S1 = 50 = the
+// proven wait every scan uses. Lower = faster sweep; too low and the chip is
+// read before it settles (empty spectrum, false locks). Kept until power off.
 // Scan speed (key 7 cycles, every spectrum scan): the settle wait per sweep
 // step as the max number of glitch-counter polls before the RSSI read.
 // NORMAAL = 50 = the proven wait. Faster = shorter wait: quicker sweeps but
-// weak signals read lower (less sensitive).
+// weak signals read lower (less sensitive). Kept until power off.
 static const uint8_t speedGuard[] = {50, 35, 25, 18, 12};
 static const char *const speedName[] = {"NORMAAL", "SNEL", "SNELLER", "SNELST", "ULTRA"};
 static uint8_t scanSpeed = 0;
@@ -1367,6 +1374,7 @@ static uint8_t                    scanList  = LIST_NONE;   // active built-in li
 static const ListEntry_t         *scanListA = 0;           // array lists ...
 static const ListEntry_t *const  *scanListP = 0;           // ... or pointer lists
 static uint16_t                   scanListN = 0;
+static const char                *lastListName = 0;        // last lock's name
 
 static const ListEntry_t *ListAt(uint16_t i)
 {
@@ -1379,6 +1387,7 @@ static uint32_t ChanFreq(uint16_t ch)
     if (scanList) return ListAt(ch)->f;
     return SETTINGS_FetchChannelFrequency(ch);
 }
+static uint16_t scanChannelLast = 0;
 
 // Aviation AM scans: the DX / key-6 listen modes apply here.
 static bool AviationScan(void)
@@ -1406,13 +1415,31 @@ const char *SPECTRUM_KnownName(uint32_t f)
         if (AbsDiff(milList[k].f, f) <= 100u) return milList[k].n;
     return 0;
 }
+static uint32_t scanChannelFirstF = 0;
+static uint32_t scanChannelLastF = 0;
 static uint16_t scanChannelCount = 0;
-static uint16_t listProcessed = 0;
-static uint16_t listSkipped = 0;
-static uint16_t listResumeChannel = 0;
-static const char *lastListName = NULL;
-static char lastMemoryName[11];
-static uint32_t listRenderAt = 0;
+static bool scanChannelPending = false;
+static SpectrumListProgress listProgress;
+static uint32_t listProgressPaintTick;
+
+const SpectrumListProgress *SPECTRUM_ListProgress(void)
+{
+    return listProgress.label[0] ? &listProgress : NULL;
+}
+
+bool SPECTRUM_ListScanOwnsRadio(void)
+{
+    return isInitialized && scanSource == SCAN_SRC_CHANNELS;
+}
+
+void SPECTRUM_ClearListProgress(void)
+{
+    if (listProgress.label[0])
+    {
+        listProgress.label[0] = '\0';
+        gUpdateDisplay = true;
+    }
+}
 
 // EMA-smoothed RSSI for STILL display only (peak.rssi stays raw for trigger)
 static uint16_t rssiSmoothed = 0;
@@ -1491,8 +1518,7 @@ static void LoadSettings()
     // Data[3]: rssiTriggerLevel as uint8_t (0xFF = auto)
     settings.rssiTriggerLevel = (Data[3] == 0xFF) ? RSSI_MAX_VALUE : Data[3];
 
-    // Data[4]: scan speed. Older settings leave it erased.
-    scanSpeed = Data[4] < ARRAY_SIZE(speedGuard) ? Data[4] : 0;
+    // Data[4] ~ Data[7] are free (for the moment...)
 }
 
 static void SaveSettings()
@@ -1513,7 +1539,6 @@ static void SaveSettings()
 
     // Data[3]: rssiTriggerLevel as uint8_t (0xFF = auto)
     Data[3] = (settings.rssiTriggerLevel == RSSI_MAX_VALUE) ? 0xFF : (uint8_t)settings.rssiTriggerLevel;
-    Data[4] = scanSpeed;
 
     PY25Q16_WriteBuffer(0x00A148, Data, sizeof(Data), false);
 }
@@ -1531,7 +1556,6 @@ void ClearSettings(void)
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
     manualSetFlag = false;
     autoSensitivity = AUTO_SENS_NORMAL;
-    scanSpeed = 0;
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
     SaveSettings();
 #endif
@@ -1776,7 +1800,7 @@ static void ToggleAFDAC(bool on)
 static uint32_t NormalizeScanFrequency(uint32_t f)
 {
     const uint16_t step = scanStepValues[settings.scanStepIndex];
-    return (scanSource != SCAN_SRC_CHANNELS && step == 833) ? FREQUENCY_RoundToStep(f, step) : f;
+    return (step == 833) ? FREQUENCY_RoundToStep(f, step) : f;
 }
 
 static void SetF(uint32_t f)
@@ -1907,6 +1931,8 @@ uint32_t GetFStart()
 {
     if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
         return scanBands[scanBandIndex].start;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        return scanChannelFirstF;
     return IsCenterMode() ? currentFreq - (GetBW() >> 1) : currentFreq;
 }
 
@@ -1920,6 +1946,8 @@ uint32_t GetFEnd()
 #endif
     if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0)
         return scanBands[scanBandIndex].stop;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        return scanChannelLastF;
     return currentFreq + GetBW();
 }
 
@@ -1957,6 +1985,16 @@ static void TuneToPeak()
     scanInfo.f = peak.f;
     scanInfo.rssi = peak.rssi;
     scanInfo.i = peak.i;
+
+    // built-in lists: remember the locked channel's name for the bottom row
+    // (looked up by frequency: scanChannel is wherever the sweep stopped)
+    if (scanList)
+        for (uint16_t k = 0; k < scanListN; k++)
+            if (AbsDiff(ListAt(k)->f, peak.f) <= 100u)
+            {
+                lastListName = ListAt(k)->n;
+                break;
+            }
 
     // Demodulate what we lock: memory channels carry their modulation in the
     // record (MIL LIST: always AM); the civil airband is always AM; everything
@@ -2308,17 +2346,21 @@ static void ResetScanStats()
     scanInfo.fPeak = 0;
 }
 
-// Set the sweep source for the next scan (range, memory channels or bands).
+// Set the sweep source for the next APP_RunSpectrum() call (0 = range,
+// 1 = memory channels, 2 = band entries). Used by F+6/F+7/F+8 and the
+// Quick Menu.
 void SPECTRUM_SetScanSource(uint8_t source)
 {
     requestedScanSource = (source <= SCAN_SRC_BANDS) ? source : SCAN_SRC_RANGE;
 }
 
-static uint16_t NextListChannel(void)
+// Next valid memory channel from the active scan list, in the given
+// direction, wrapping around. Falls back to the first channel.
+static uint16_t StepScanChannel(int8_t dir)
 {
     if (scanList)
-        return (uint16_t)((scanChannel + 1u) % scanListN);
-    uint16_t next = RADIO_FindNextChannel((uint16_t)(scanChannel + 1u), 1, true,
+        return (uint16_t)((scanChannel + scanListN + dir) % scanListN);
+    uint16_t next = RADIO_FindNextChannel((uint16_t)(scanChannel + dir), dir, true,
                                           gEeprom.SCAN_LIST_DEFAULT);
     if (next == 0xFFFF)
         next = scanChannelFirst;
@@ -2335,33 +2377,40 @@ static void LoadScanChannels()
 
     if (scanList)
     {
-        scanChannelCount = scanListN;
-        scanChannelFirst = 0;
+        scanChannelCount  = scanListN;
+        scanChannelFirst  = 0;
+        scanChannelLast   = (uint16_t)(scanListN - 1);
+        scanChannelFirstF = ListAt(0)->f;
+        scanChannelLastF  = ListAt((uint16_t)(scanListN - 1))->f;
+        scanChannel = 0;
+        scanChannelPending = false;
+        if (keepFloorsNow)
+            scanChannel = (handCh < scanListN) ? handCh : 0;   // resume there
+        else
+            memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+        HotOwnerCheck();
         return;
     }
 
     const uint8_t list = gEeprom.SCAN_LIST_DEFAULT;
 
     scanChannelCount = 0;
-    scanChannelFirst = 0;
     for (uint16_t ch = MR_CHANNEL_FIRST; ch <= MR_CHANNEL_LAST; ++ch)
     {
         if (RADIO_CheckValidChannel(ch, true, list))
-        {
-            if (scanChannelCount == 0)
-                scanChannelFirst = ch;
             scanChannelCount++;
-        }
     }
-}
 
-static void RestoreScanModulation(void)
-{
-    if (settings.modulationType != scanBaseModulation)
-    {
-        settings.modulationType = scanBaseModulation;
-        SetModulationSpec(scanBaseModulation);
-    }
+    scanChannelFirst  = RADIO_FindNextChannel(MR_CHANNEL_FIRST, 1, true, list);
+    scanChannelLast   = RADIO_FindNextChannel(MR_CHANNEL_LAST, -1, true, list);
+    scanChannelFirstF = scanChannelCount ? SETTINGS_FetchChannelFrequency(scanChannelFirst) : 0;
+    scanChannelLastF  = scanChannelCount ? SETTINGS_FetchChannelFrequency(scanChannelLast) : 0;
+    scanChannel = scanChannelFirst;
+    scanChannelPending = false;
+
+    // A fresh list: forget the previous channel set's noise bins.
+    memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
+    HotOwnerCheck();
 }
 
 // Load the band entries stored in the last SPECTRUM_MAX_BANDS channel slots:
@@ -2423,17 +2472,38 @@ static void InitScanPosition()
     // Every sweep (including the one after a release) runs in the modulation
     // the scan was started with; TuneToPeak() switches to the locked
     // channel's/airband's modulation for listening only.
-    RestoreScanModulation();
+    if (settings.modulationType != scanBaseModulation)
+    {
+        settings.modulationType = scanBaseModulation;
+        SetModulationSpec(scanBaseModulation);
+    }
 
     if (scanSource == SCAN_SRC_CHANNELS)
     {
+        static const char *const listLabels[] = {
+            [LIST_MIL] = "MIL", [LIST_CIV] = "CIV", [LIST_CIVMIL] = "C+M", [LIST_SAT] = "SAT",
+        };
+        if (scanList)
+            strcpy(listProgress.label, listLabels[scanList]);
+        else if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
+            strcpy(listProgress.label, "ALL");
+        else
+            snprintf(listProgress.label, sizeof(listProgress.label), "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
+        listProgress.total = scanChannelCount;
+        listProgress.visited = listProgress.measured = 0;
+        listProgress.speed = scanSpeed + 1;
         scanInfo.scanStep = GetScanStep();
         scanInfo.measurementsCount = scanChannelCount;
-        scanChannel = scanChannelFirst;
-        listProcessed = 0;
-        listSkipped = 0;
+        if (scanList)
+            scanChannel = (scanChannel < scanListN) ? scanChannel : 0;
+        else if (scanChannelPending && RADIO_CheckValidChannel(scanChannel, true, gEeprom.SCAN_LIST_DEFAULT))
+            scanChannelPending = false;
+        else
+            scanChannel = scanChannelFirst;
         scanInfo.i = 0;
-        scanInfo.f = scanChannelCount ? ChanFreq(scanChannel) : 0;
+        scanInfo.f = scanChannelCount ? ChanFreq(scanChannel) : gTxVfo->pRX->Frequency;
+        scanForward = true;
+        scanReturnPending = scanInfo.measurementsCount > 1;
         return;
     }
 
@@ -2496,8 +2566,7 @@ static void InitScan()
     // Mask bit 9 (AF DAC enable) so the cached value is always correct for
     // scanning regardless of whether audio was on when InitScan() was called
     // (RelaunchScan calls InitScan before ToggleRX(false)).
-    if (scanInfo.f)
-        BK4819_PickRXFilterPathBasedOnFrequency(scanInfo.f);
+    BK4819_PickRXFilterPathBasedOnFrequency(scanInfo.f);
     scanReg30 = BK4819_ReadRegister(BK4819_REG_30) & ~(1u << 9);
 }
 
@@ -2664,8 +2733,15 @@ static void Measure()
                      // tried in V0.0.53/54 (UHF): on the BK4829 it reads
                      // before the chain settles -> empty spectrum + false locks
     scanInfo.rssi = rssi;
-    if (scanSource != SCAN_SRC_CHANNELS)
-        SetRssiHistory(scanInfo.i, rssi);
+    SetRssiHistory(scanInfo.i, rssi);
+
+    // Channel sweeps open per channel, so a busy list rarely completes a
+    // whole round trip without an open: the graph (hidden until the first
+    // completed sweep) then stayed away. The settling only concerns the
+    // first readings after entry: show the graph after 24 of them.
+    if (graphWarmup && scanSource == SCAN_SRC_CHANNELS && !isListening &&
+        ++warmCount >= 24)
+        graphWarmup = false;
 
     if (IsSurveyPreset() && !isListening && currentState == SPECTRUM && rssi > 0)
     {
@@ -2696,6 +2772,7 @@ static void Measure()
     // channel scan that channel's bin then needed many sweeps to recover and
     // a weaker reply on the same channel, e.g. the aircraft answering the
     // tower, did not open.)
+    const uint16_t previousFloor = scanFloor;
     if (rssi > 0)
     {
         if (scanFloor == 0)
@@ -2719,10 +2796,10 @@ static void Measure()
         uint16_t *bin = &chanFloorSlots[scanChannel % CHAN_FLOOR_SLOTS];
         if (*bin == 0)
         {
-            // never adopt a carrier as noise: a first reading 6 dB over the
-            // sweep's noise is a signal - start from the sweep's noise
+            // Compare with the floor from before this reading. Otherwise
+            // the carrier raises the reference used to decide if it is noise.
             if (!isListening)
-                *bin = (scanFloor && rssi > scanFloor + 12u) ? scanFloor : rssi;
+                *bin = (previousFloor && rssi > previousFloor + 12u) ? previousFloor : rssi;
         }
         else if (isListening)
         {
@@ -2744,6 +2821,7 @@ static void RearmRuntimeState()
 {
     settings.dbMin = -128;
     settings.dbMax = -97;
+    warmCount = 0;
     warmStartTick = gGlobalSysTickCounter;
     memset(rssiHistory, 0, sizeof(rssiHistory));
     memset(peakHoldY,   PEAK_HOLD_INIT, sizeof(peakHoldY));
@@ -2777,7 +2855,6 @@ static void ResetSpectrumToDefaults()
     settings.listenBw = BK4819_FILTER_BW_WIDE;
     settings.modulationType = gTxVfo->Modulation;
     settings.rssiTriggerLevel = RSSI_MAX_VALUE;
-    scanSpeed = 0;
     autoNoiseFloor = RSSI_MAX_VALUE;
     scanFloor = 0;
     memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
@@ -3460,7 +3537,19 @@ static void ShowChannelName(uint32_t f)
     static char contextName[12];
     contextName[0] = 0;
 
-    if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0 && scanBandIndex < scanBandCount)
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        if (scanList && (airDx || airKa))
+            AirModeTag(contextName, sizeof(contextName));
+        else if (scanList)
+            sprintf(contextName, scanList == LIST_SAT ? "SAT LIST" : CivListActive() ? "CIV LIST" :
+                                 scanList == LIST_CIVMIL ? "CIV+MIL" : "MIL LIST");
+        else
+            SETTINGS_FetchChannelName(contextName, scanChannel);
+        if (contextName[0] == 0)
+            sprintf(contextName, "CH%u", (unsigned)scanChannel);
+    }
+    else if (scanSource == SCAN_SRC_BANDS && scanBandCount > 0 && scanBandIndex < scanBandCount)
     {
         if (AviationScan() && (airDx || airKa))
             AirModeTag(contextName, sizeof(contextName));   // modes visible
@@ -3526,33 +3615,73 @@ static void DrawNums()
     if (currentState == SPECTRUM)
         GUI_DisplaySmallest(speedName[scanSpeed], 0, IsSurveyPreset() ? 16 : 9, false, true);
 
-    // Range/band sweep: the scanned span, start on the left and stop right-aligned.
-    FormatFrequency(GetFStart(), String);
-    GUI_DisplaySmallest(String, 0, 49, false, true);
-
-    FormatFrequency(GetFEnd(), String);
-    GUI_DisplaySmallest(String, 128, 49, false, true);
-
-    if (IsSurveyPreset())
+    if (currentState == SPECTRUM && scanSource == SCAN_SRC_CHANNELS)
     {
-        // Z = zooms, O = opens, A = audible locks since start.
-        sprintf(String, "Z%u O%u A%u", (unsigned)statZooms, (unsigned)statOpens,
-                (unsigned)statAudible);
-        GUI_DisplaySmallest(String, (uint8_t)(64 - strlen(String) * 2), 49, false, true);
+        // Channel scan keeps the list size at the top left. The steps count,
+        // scan step, modulation and listen BW texts were removed from the
+        // spectrum screens to declutter the top area.
+        sprintf(String, "%uCH", (unsigned)scanChannelCount);
+        GUI_DisplaySmallest(String, 0, 1, false, true);
+    }
 
-        // B = best hit of the last sweep, L = last zoom result and its best dBm.
-        if (lastBestF)
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        // Channel scan: show the active scan list and the position within
+        // the sweep instead of a meaningless first..last frequency range.
+        if (scanList)
         {
-            const int16_t ex = lastBestEx / 2;
-            sprintf(String, "B%+d %lu.%03lu", (int)ex,
-                    (unsigned long)(lastBestF / 100000u),
-                    (unsigned long)((lastBestF / 100u) % 1000u));
-            GUI_DisplaySmallest(String, 0, 9, false, true);
+            // built-in lists: the name of the last channel a lock was heard
+            // on (stays after the lock ends; the list tag is on the status row)
+            if (lastListName)
+            {
+                snprintf(String, sizeof(String), "%s", lastListName);
+                GUI_DisplaySmallest(String, 0, 49, false, true);
+            }
         }
-        if (lastZoomWhy != '-')
+        else
         {
-            sprintf(String, "L%c %d", lastZoomWhy, (int)lastZoomDbm);
-            GUI_DisplaySmallest(String, 128, 9, false, true);
+            if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
+                sprintf(String, "SL ALL");
+            else
+                sprintf(String, "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
+            GUI_DisplaySmallest(String, 0, 49, false, true);
+
+            sprintf(String, "%u/%u", (unsigned)(scanInfo.i + 1), (unsigned)scanChannelCount);
+            GUI_DisplaySmallest(String, 48, 49, false, true);
+        }
+    }
+    else
+    {
+        // Range/band sweep: the scanned span, start on the left and stop
+        // right-aligned. The old "center ±step" line was confusing.
+        FormatFrequency(GetFStart(), String);
+        GUI_DisplaySmallest(String, 0, 49, false, true);
+
+        FormatFrequency(GetFEnd(), String);
+        GUI_DisplaySmallest(String, 128, 49, false, true);
+
+        if (IsSurveyPreset())
+        {
+            // Z = zooms, O = opens since start (shows where hits get lost)
+            sprintf(String, "Z%u O%u A%u", (unsigned)statZooms, (unsigned)statOpens,
+                    (unsigned)statAudible);
+            GUI_DisplaySmallest(String, (uint8_t)(64 - strlen(String) * 2), 49, false, true);
+
+            // B = best hit of the last sweep: dB over its column + frequency
+            // (a zoom needs +8); L = last zoom result + its best dBm
+            if (lastBestF)
+            {
+                const int16_t ex = lastBestEx / 2;
+                sprintf(String, "B%+d %lu.%03lu", (int)ex,
+                        (unsigned long)(lastBestF / 100000u),
+                        (unsigned long)((lastBestF / 100u) % 1000u));
+                GUI_DisplaySmallest(String, 0, 9, false, true);
+            }
+            if (lastZoomWhy != '-')
+            {
+                sprintf(String, "L%c %d", lastZoomWhy, (int)lastZoomDbm);
+                GUI_DisplaySmallest(String, 128, 9, false, true);
+            }
         }
     }
 }
@@ -3607,53 +3736,6 @@ static bool GetDirection(KEY_Code_t key) {
     return (key == KEY_UP) ? gEeprom.SET_NAV : !gEeprom.SET_NAV;
 }
 
-static void StopScan(void)
-{
-    if (specSaveDirty || scanSource != SCAN_SRC_CHANNELS)
-        SpecSaveNow();
-#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
-    if (scanSource != SCAN_SRC_CHANNELS)
-    {
-        gEeprom.CURRENT_STATE = 0;
-        SETTINGS_WriteCurrentState();
-    }
-#endif
-    if (scanSource == SCAN_SRC_CHANNELS)
-        ToggleRX(false);
-    DeInitSpectrum();
-}
-
-static void CycleScanSpeed(void)
-{
-    scanSpeed = (uint8_t)((scanSpeed + 1u) % ARRAY_SIZE(speedGuard));
-    RequestSpecSave();
-    redrawStatus = true;
-    redrawScreen = true;
-}
-
-static void SwitchMemoryScanList(int8_t direction)
-{
-    const uint8_t previous = gEeprom.SCAN_LIST_DEFAULT;
-    for (uint8_t attempt = 0; attempt < MR_CHANNELS_LIST + 1; attempt++)
-    {
-        RADIO_NextValidList(direction);
-        if (gEeprom.SCAN_LIST_DEFAULT == previous)
-            break;
-        LoadScanChannels();
-        if (scanChannelCount)
-        {
-            ToggleRX(false);
-            ResetListHistory();
-            RelaunchScan();
-            preventKeypress = false;
-            SETTINGS_SaveSettings();
-            return;
-        }
-    }
-    gEeprom.SCAN_LIST_DEFAULT = previous;
-    LoadScanChannels();
-}
-
 // Returns true if the key was handled (stop state-specific processing).
 static bool OnKeyDownCommon(uint8_t key) {
     bool isTrue = (key == KEY_3 || key == KEY_STAR);
@@ -3695,49 +3777,6 @@ static bool OnKeyDownCommon(uint8_t key) {
         return true;
     }
     return false;
-}
-
-static void OnListKey(KEY_Code_t key)
-{
-    switch (key)
-    {
-    case KEY_7:
-        CycleScanSpeed();
-        break;
-    case KEY_EXIT:
-        StopScan();
-        break;
-    case KEY_UP:
-    case KEY_DOWN:
-        if (scanList == LIST_NONE)
-            SwitchMemoryScanList(GetDirection(key) ? 1 : -1);
-        else if (isListening)
-            ReleaseListen();
-        break;
-    case KEY_SIDE1:
-        if (isListening)
-        {
-            AddUserBlock(peak.f);
-            ReleaseListen();
-        }
-        break;
-    case KEY_1:
-        if (AviationScan())
-        {
-            airDx = !airDx;
-            settings.rssiTriggerLevel = ComputeTriggerLevel();
-            redrawScreen = true;
-        }
-        break;
-    case KEY_6:
-    case KEY_STAR:
-    case KEY_F:
-    case KEY_SIDE2:
-        OnKeyDownCommon(key);
-        break;
-    default:
-        break;
-    }
 }
 
 static void OnKeyDown(uint8_t key) {
@@ -3794,12 +3833,23 @@ static void OnKeyDown(uint8_t key) {
     if (key == KEY_7)
     {
         // every scan: 7 cycles NORMAAL > SNEL > SNELLER > SNELST > ULTRA
-        CycleScanSpeed();
+        scanSpeed = (uint8_t)((scanSpeed + 1u) % ARRAY_SIZE(speedGuard));
+        if (scanSource == SCAN_SRC_CHANNELS)
+        {
+            listProgress.speed = scanSpeed + 1;
+            redrawScreen = true;
+            return;
+        }
         ResetSurveyFloors();               // other speed = other reading scale
         lastSweepMs  = 0;
         newScanStart = true;
+        redrawStatus = true;
+        redrawScreen = true;
         return;
     }
+
+    if (scanSource == SCAN_SRC_CHANNELS && (key == KEY_4 || key == KEY_5 || key == KEY_PTT))
+        return;
 
     switch (key)
     {
@@ -3827,6 +3877,35 @@ static void OnKeyDown(uint8_t key) {
             // restart would swallow the key until the next sweep end and
             // one band would cost roughly a full sweep.
             preventKeypress = false;
+            redrawScreen = true;
+            redrawStatus = true;
+            break;
+        }
+        // CHANNEL mode: the arrows pick the scan list (SL1..SL50, then ALL)
+        // and the sweep restarts on it. KEY_1 remains the skip button.
+        if (scanSource == SCAN_SRC_CHANNELS && !scanList)
+        {
+            const uint8_t prev = gEeprom.SCAN_LIST_DEFAULT;
+            uint8_t list = prev;
+            if (GetDirection(key))
+                list = (list >= MR_CHANNELS_LIST + 1) ? 1 : (uint8_t)(list + 1);
+            else
+                list = (list <= 1) ? (uint8_t)(MR_CHANNELS_LIST + 1) : (uint8_t)(list - 1);
+
+            gEeprom.SCAN_LIST_DEFAULT = list;
+            LoadScanChannels();
+            if (scanChannelCount == 0)
+            {
+                // List is empty: keep the previous selection.
+                gEeprom.SCAN_LIST_DEFAULT = prev;
+                LoadScanChannels();
+            }
+            else
+            {
+                SETTINGS_SaveSettings();
+                RelaunchScan();
+                preventKeypress = false;   // same as band switch: keep hold-repeat
+            }
             redrawScreen = true;
             redrawStatus = true;
             break;
@@ -3881,7 +3960,16 @@ static void OnKeyDown(uint8_t key) {
             menuState = 0;
             break;
         }
-        StopScan();
+        if (scanSource == SCAN_SRC_CHANNELS)
+            SPECTRUM_ClearListProgress();
+        // Persist the spectrum settings and the minimum-dBm values (the
+        // shared Close Call record).
+        SpecSaveNow();
+#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
+        gEeprom.CURRENT_STATE = 0;
+        SETTINGS_WriteCurrentState();
+#endif
+        DeInitSpectrum();
         break;
     default:
         break;
@@ -4168,45 +4256,6 @@ static void Render()
     // Display blit is done incrementally (one page per tick) — see Tick().
 }
 
-static void RenderListScan(void)
-{
-    static const char *const names[] = {
-        [LIST_MIL] = "MIL LIST", [LIST_CIV] = "CIV LIST",
-        [LIST_CIVMIL] = "CIV+MIL", [LIST_SAT] = "SAT LIST",
-    };
-    char list[8];
-    char details[28];
-    char airMode[12] = "";
-    if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
-        strcpy(list, "SL ALL");
-    else
-        snprintf(list, sizeof(list), "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
-
-    if (AviationScan() && (airDx || airKa))
-        AirModeTag(airMode, sizeof(airMode));
-    const char *modulation = isListening ? gModulationStr[settings.modulationType] : "";
-    snprintf(details, sizeof(details), "%s%s%d dBm%s%s", modulation, isListening ? " " : "",
-             (int)SPECTRUM_GetMinDbm(MinDbmContext()), airMode[0] ? " " : "", airMode);
-
-    const UI_MainListScan_t view = {
-        .list = scanList ? names[scanList] : list,
-        .speed = speedName[scanSpeed],
-        .lastChannel = lastListName,
-        .settings = details,
-        .frequency = scanInfo.f,
-        .processed = listProcessed,
-        .skipped = listSkipped,
-        .total = scanChannelCount,
-        .receiving = isListening,
-    };
-    UI_DisplayMainListScan(&view);
-#ifdef ENABLE_FEAT_F4HWN_K5VIEWER
-    K5VIEWER_Update(false);
-#endif
-    listRenderAt = gGlobalSysTickCounter;
-    redrawScreen = false;
-}
-
 static bool HandleUserInput()
 {
     kbd.prev = kbd.current;
@@ -4227,9 +4276,9 @@ static bool HandleUserInput()
 
     if (scanSource == SCAN_SRC_CHANNELS)
     {
-        if (kbd.counter == 1 ||
-            (kbd.counter == 16 && (kbd.current == KEY_UP || kbd.current == KEY_DOWN)))
-            OnListKey(kbd.current);
+        const bool arrows = kbd.current == KEY_UP || kbd.current == KEY_DOWN;
+        if ((kbd.counter == 1 || (kbd.counter == 16 && arrows)) && !OnKeyDownCommon(kbd.current))
+            OnKeyDown(kbd.current);
         return true;
     }
 
@@ -4321,6 +4370,15 @@ static void NextScanStep()
 {
     ++peak.t;
 
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        scanChannel = StepScanChannel(scanForward ? 1 : -1);
+        scanInfo.f = ChanFreq(scanChannel);
+        if (scanForward) ++scanInfo.i;
+        else --scanInfo.i;
+        return;
+    }
+
     if (scanForward) {
         ++scanInfo.i;
         scanInfo.f += scanInfo.scanStep;
@@ -4368,6 +4426,8 @@ static bool NextScanStepInterlaced()
 
 static void FinalizeCompletedSweep()
 {
+    if (scanSource == SCAN_SRC_CHANNELS)
+        DecayStrikes();
     if (IsSurveyPreset())
     {
         for (uint8_t c = 0; c < 128; c++)
@@ -4572,7 +4632,8 @@ static void ZoomAroundPeak(void)
     }
 }
 
-// Scan-to-main (menu ScnMain): AIRBAND / MIL AIR can hand a signal to the main screen
+// Scan-to-main (menu ScnMain): the aviation lists (CIV / MIL / CIV+MIL) and
+// the AIRBAND / MIL AIR scans hand a signal they open on to the main screen
 // - VFO on the frequency with its demodulation, filter and step, the name
 // shown in the second VFO line - and leave; the main screen's receiver
 // (AM servo, chip squelch) plays it, and after a quiet spell the same scan
@@ -4581,8 +4642,11 @@ static uint8_t HandoffSource(void)
 {
     if (!gSetting_scan_main)
         return SCANHAND_SRC_NONE;
-    if (activePreset == &presetAirband) return SCANHAND_SRC_AIRBAND;
-    if (activePreset == &presetMil)     return SCANHAND_SRC_MILAIR;
+    if (scanList == LIST_CIV)    return SCANHAND_SRC_CIV;
+    if (scanList == LIST_MIL)    return SCANHAND_SRC_MIL;
+    if (scanList == LIST_CIVMIL) return SCANHAND_SRC_CIVMIL;
+    if (!scanList && activePreset == &presetAirband) return SCANHAND_SRC_AIRBAND;
+    if (!scanList && activePreset == &presetMil)     return SCANHAND_SRC_MILAIR;
     return SCANHAND_SRC_NONE;
 }
 
@@ -4607,7 +4671,8 @@ static uint32_t strikeF[CH_STRIKES];
 static uint8_t  strikeN[CH_STRIKES];
 static uint32_t hotF[HOT_N], hotT[HOT_N];
 static uint16_t hotCh[HOT_N];
-static uint8_t  hotNext = 0, hotGap = 0;
+static uint8_t  hotOwner = 0xFF, hotMemoryList = 0, hotNext = 0, hotGap = 0;
+static uint16_t hotOwnerN = 0;
 
 static bool StruckOut(uint32_t f)
 {
@@ -4643,16 +4708,16 @@ static void DecayStrikes(void)
         if (strikeN[k]) strikeN[k]--;
 }
 
-static void ResetListHistory(void)
+static void HotOwnerCheck(void)
 {
-    memset(hotF, 0, sizeof(hotF));
-    memset(strikeN, 0, sizeof(strikeN));
-    memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
-    hotNext = hotGap = 0;
-    scanFloor = 0;
-    lastListName = NULL;
-    confirmFailF = 0;
-    lastNoiseRelF = 0;
+    const uint8_t memoryList = scanList ? 0 : gEeprom.SCAN_LIST_DEFAULT;
+    if (hotOwner != scanList || hotMemoryList != memoryList || hotOwnerN != scanChannelCount)
+    {
+        memset(hotF, 0, sizeof(hotF));
+        hotOwner  = scanList;
+        hotMemoryList = memoryList;
+        hotOwnerN = scanChannelCount;
+    }
 }
 
 static void HotAdd(uint32_t f, uint16_t ch)
@@ -4669,7 +4734,8 @@ static void HotAdd(uint32_t f, uint16_t ch)
     hotT[w]  = gGlobalSysTickCounter;
 }
 
-// One channel reading against its gate. True when a confirmed carrier opens.
+// One channel reading against that channel's gate; on a confirmed carrier
+// it opens (listen, or hand-off to the main screen). True = opened.
 static bool ChannelTryOpen(uint32_t f, uint16_t rssi, uint16_t ch)
 {
     if (rssi == 0 || rssi >= RSSI_MAX_VALUE || StruckOut(f))
@@ -4705,16 +4771,10 @@ static bool ChannelTryOpen(uint32_t f, uint16_t rssi, uint16_t ch)
     }
     Strike(peak.f, false);
     HotAdd(peak.f, ch);
-    if (scanList)
-        lastListName = ListAt(ch)->n;
-    else
-    {
-        SETTINGS_FetchChannelName(lastMemoryName, ch);
-        lastListName = lastMemoryName;
-    }
+    if (HandoffToMain())
+        return true;
     ToggleRX(true);
     TuneToPeak();
-    redrawScreen = true;
     return true;
 }
 
@@ -4756,65 +4816,58 @@ static bool HandoffToMain(void)
     if (src == SCANHAND_SRC_NONE || peak.f == 0)
         return false;
 
+    // demodulation as TuneToPeak would pick it
+    scanInfo.f = peak.f;
+    ModulationMode_t mod = scanBaseModulation;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        mod = FetchChannelModulation(scanChannel);
+    if (peak.f >= 10800000u && peak.f <= 13700000u)
+        mod = MODULATION_AM;
+
+    const char *name = 0;
+    if (scanList)
+        for (uint16_t k = 0; k < scanListN; k++)
+            if (AbsDiff(ListAt(k)->f, peak.f) <= 100u)
+            {
+                name = ListAt(k)->n;
+                lastListName = name;
+                break;
+            }
+
+    handList = scanList;               // a resume of this scan keeps its floors
+    handCh   = scanChannel;            // and starts on this channel
     SpecSaveNow();                     // as on EXIT
 #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
     gEeprom.CURRENT_STATE = 0;
     SETTINGS_WriteCurrentState();
 #endif
-    const ModulationMode_t modulation = (peak.f >= 10800000u && peak.f <= 13700000u)
-                                            ? MODULATION_AM : scanBaseModulation;
     DeInitSpectrum();
-    SCANHAND_Start(src, peak.f, modulation, NULL);
+    SCANHAND_Start(src, peak.f, mod, name);
     return true;
-}
-
-static void AdvanceListScan(uint16_t channel)
-{
-    if (listProcessed == scanChannelCount)
-    {
-        DecayStrikes();
-        newScanStart = true;
-        if (gGlobalSysTickCounter - listRenderAt >= 5u)
-            redrawScreen = true;
-        return;
-    }
-    scanChannel = channel;
-    scanInfo.i = listProcessed;
-    scanInfo.f = ChanFreq(channel);
-}
-
-static void UpdateListScan(void)
-{
-    if (!scanChannelCount)
-        return;
-
-    const uint16_t channel = scanChannel;
-    if (HotCheck())
-    {
-        listResumeChannel = channel;
-        return;
-    }
-
-    ++listProcessed;
-    const uint16_t next = listProcessed < scanChannelCount ? NextListChannel() : scanChannelFirst;
-    if (IsBlacklistedFreq(scanInfo.f))
-        ++listSkipped;
-    else
-    {
-        SetFScan(scanInfo.f);
-        Measure();
-        if (ChannelTryOpen(scanInfo.f, scanInfo.rssi, channel))
-        {
-            listResumeChannel = next;
-            return;
-        }
-    }
-    AdvanceListScan(next);
 }
 
 static void UpdateScan()
 {
-    Scan();
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        if (scanChannelCount == 0)
+            return;
+        if (HotCheck())
+            return;
+        const bool measured = Scan();
+        // Each channel is counted on the outward leg. The return leg rechecks
+        // channels already visited in this sweep.
+        if (scanForward)
+        {
+            ++listProgress.visited;
+            if (measured)
+                ++listProgress.measured;
+        }
+        if (measured && ChannelTryOpen(scanInfo.f, scanInfo.rssi, scanChannel))
+            return;
+    }
+    else
+        Scan();
 
 #if SPECTRUM_INTERLACE_LARGE_SWEEPS
     if (UseInterlacedSweep())
@@ -4953,7 +5006,8 @@ static void UpdateScan()
     preventKeypress = false;
 
     UpdatePeakInfo();
-    if (TryOpenPeak())
+    // (channel sweeps open per channel in ChannelTryOpen)
+    if (scanSource != SCAN_SRC_CHANNELS && TryOpenPeak())
     {
         if (HandoffToMain())
             return;
@@ -5003,21 +5057,17 @@ static void ReleaseListen(void)
     RequestAutoTriggerRecalibration();
     redrawStatus = true;
 
-    if (scanSource == SCAN_SRC_CHANNELS)
-    {
-        RestoreScanModulation();
-        AdvanceListScan(listResumeChannel);
-        redrawScreen = true;
-        return;
-    }
-
 #if SPECTRUM_INTERLACE_LARGE_SWEEPS
     if (resumeValid && currentState == SPECTRUM && UseInterlacedSweep())
     {
         // continue the interrupted sweep at the next phase
         resumeValid = false;
         sweepStartTick += gGlobalSysTickCounter - lockStartTick; // pure sweep time
-        RestoreScanModulation();
+        if (settings.modulationType != scanBaseModulation)
+        {
+            settings.modulationType = scanBaseModulation;
+            SetModulationSpec(scanBaseModulation);
+        }
         scanInfo.i = resumeI;
         scanInfo.f = resumeF;
         if (NextScanStepInterlaced())
@@ -5312,10 +5362,7 @@ static void Tick()
         {
             for (uint8_t n = 0; n < SCAN_STEPS_PER_TICK; n++)
             {
-                if (scanSource == SCAN_SRC_CHANNELS)
-                    UpdateListScan();
-                else
-                    UpdateScan();
+                UpdateScan();
                 // stop the burst on anything that needs the outer loop:
                 // a lock (listen), a finished sweep (re-init), a mode change
                 if (!isInitialized || isListening || newScanStart || currentState != SPECTRUM)
@@ -5337,15 +5384,15 @@ static void Tick()
             gNextTimeslice_500ms = false;
             BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[gBatteryCheckCounter++ % 4], &gBatteryCurrent);
             BATTERY_GetReadings(false);
-            redrawStatus = true;
-        }
-        if (redrawStatus)
-        {
             UI_DisplayStatus();
-            redrawStatus = false;
         }
-        if (redrawScreen || gGlobalSysTickCounter - listRenderAt >= 10u)
-            RenderListScan();
+        const uint32_t now = gGlobalSysTickCounter;
+        if (redrawScreen || now - listProgressPaintTick >= 15u)
+        {
+            UI_MAIN_RefreshScanProgress();
+            listProgressPaintTick = now;
+            redrawScreen = false;
+        }
         return;
     }
 
@@ -5376,7 +5423,7 @@ static void Tick()
         renderPage = 0;
 }
 
-static void RunScan(void)
+void APP_RunSpectrum()
 {
     settings.backlightState = gEeprom.BACKLIGHT_TIME == 0 ? false : true;
 
@@ -5398,13 +5445,15 @@ static void RunScan(void)
     // Scan-to-main auto-resume of the same scan (seconds later): keep the
     // learned noise floors and skips - relearning them started every resume
     // with a deaf/false-open first sweep.
-    keepFloorsNow = keepFloorsReq;
+    keepFloorsNow = keepFloorsReq && handList == scanList;
     keepFloorsReq = false;
     if (!keepFloorsNow)
     {
         scanFloor = 0;
+        memset(chanFloorSlots, 0, sizeof(chanFloorSlots));
         memset(noiseSkipF, 0, sizeof(noiseSkipF));
         memset(noiseSkipLevel, 0, sizeof(noiseSkipLevel));
+        memset(strikeN, 0, sizeof(strikeN));
     }
     blacklistFreqsCount = 0;
     lastNoiseRelF = 0;
@@ -5422,7 +5471,8 @@ static void RunScan(void)
     if (scanSource == SCAN_SRC_CHANNELS)
     {
         LoadScanChannels();
-        ResetListHistory();
+        SetState(SPECTRUM);
+        kbd = (KeyboardState){KEY_INVALID, KEY_INVALID, 0};
     }
     activePreset = requestedPreset;
     requestedPreset = 0;
@@ -5476,37 +5526,33 @@ static void RunScan(void)
             scanSource = SCAN_SRC_RANGE;   // no band entries — fall back
     }
 
-    if (scanSource == SCAN_SRC_CHANNELS)
-    {
-        initialFreq = gTxVfo->pRX->Frequency;
-        SetState(SPECTRUM);
-        kbd = (KeyboardState){KEY_INVALID, KEY_INVALID, 0};
-        monitorMode = false;
-    }
-    else
-    {
-        // Set the current frequency in the middle of the graph.
+    // set the current frequency in the middle of the display
 #ifdef ENABLE_SCAN_RANGES
-        if (gScanRangeStart)
-        {
-            currentFreq = initialFreq = gScanRangeStart;
-#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
+    if (gScanRangeStart)
+    {
+        currentFreq = initialFreq = gScanRangeStart;
+        // Keep saved spectrum step/count in scan-range mode.
+        // Previously this branch forced scanStepIndex from VFO step and
+        // stepsCount to STEPS_128 on every entry, which made the user think
+        // spectrum settings were not persisted.
+        #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
             gEeprom.CURRENT_STATE = 5;
-#endif
-        }
-        else
-#endif
-        {
-            currentFreq = initialFreq = gTxVfo->pRX->Frequency -
-                                        ((GetStepsCount() / 2) * GetScanStep());
-#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
-            gEeprom.CURRENT_STATE = 4;
-#endif
-        }
-#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
-        SETTINGS_WriteCurrentState();
-#endif
+        #endif
     }
+    else {
+#endif
+        currentFreq = initialFreq = gTxVfo->pRX->Frequency -
+                                    ((GetStepsCount() / 2) * GetScanStep());
+        #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
+            gEeprom.CURRENT_STATE = 4;
+        #endif
+#ifdef ENABLE_SCAN_RANGES
+    }
+#endif
+
+    #ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
+        SETTINGS_WriteCurrentState();
+    #endif
 
     BackupRegisters();
 
@@ -5545,9 +5591,10 @@ static void RunScan(void)
     isInitialized = true;
     if (scanSource == SCAN_SRC_CHANNELS)
     {
-        newScanStart = false;
         UI_DisplayStatus();
-        RenderListScan();
+        UI_DisplayMain();
+        listProgressPaintTick = gGlobalSysTickCounter;
+        redrawScreen = false;
     }
 
     while (isInitialized)
@@ -5568,17 +5615,6 @@ static void RunScan(void)
     BACKLIGHT_TurnOn();
 }
 
-void APP_RunSpectrum(void)
-{
-    RunScan();
-}
-
-void APP_RunMemoryListScan(void)
-{
-    SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
-    RunScan();
-}
-
 // Quick Menu: whole civil airband 118-137 MHz, AM, 25 kHz raster.
 void APP_RunAirbandSpectrum(void)
 {
@@ -5594,32 +5630,33 @@ static void RunList(uint8_t id, const ListEntry_t *a, const ListEntry_t *const *
     scanListA = a;
     scanListP = ptrs;
     scanListN = n;
+    lastListName = 0;
     SPECTRUM_SetScanSource(SCAN_SRC_CHANNELS);
-    RunScan();
+    APP_RunSpectrum();
     scanList  = LIST_NONE;
     scanListA = 0;
     scanListP = 0;
     scanListN = 0;
 }
 
-void APP_RunSatListScan(void)
+void APP_RunSatListSpectrum(void)
 {
     gSetting_satcom_afc = 1;            // Doppler / off-raster: as the SATCOM scan
     RunList(LIST_SAT, satList, 0, (uint16_t)ARRAY_SIZE(satList));
     gSetting_satcom_afc = 0;
 }
 
-void APP_RunCivListScan(void)
+void APP_RunCivListSpectrum(void)
 {
     RunList(LIST_CIV, civList, 0, (uint16_t)ARRAY_SIZE(civList));
 }
 
-void APP_RunMilListScan(void)
+void APP_RunMilListSpectrum(void)
 {
     RunList(LIST_MIL, milList, 0, (uint16_t)ARRAY_SIZE(milList));
 }
 
-void APP_RunCivMilListScan(void)
+void APP_RunCivMilListSpectrum(void)
 {
     RunList(LIST_CIVMIL, 0, civMilList, (uint16_t)ARRAY_SIZE(civMilList));
 }

@@ -473,61 +473,38 @@ void UI_MAIN_TimeSlice500ms(void)
 // MAIN DISPLAY RENDERING
 // ============================================================================
 
-static void DrawVfoFrequency(uint32_t frequency, unsigned int line)
+static bool DrawScanProgress(void)
 {
-    char text[13];
-    sprintf(text, "%03u.%05u", (unsigned)(frequency / 100000), (unsigned)(frequency % 100000));
-    UI_PrintString(text, 32, 0, line, 8);
+    const SpectrumListProgress *scan = SPECTRUM_ListProgress();
+    if (scan == NULL || (gEeprom.KEY_LOCK && gKeypadLocked > 0) ||
+        (gLowBattery && !gLowBatteryConfirmed))
+        return false;
+
+    // This strip shares the center row with the S-meter. Leave the VFOs,
+    // their indicators and the main status line to the normal renderer.
+    uint8_t *line = gFrameBuffer[3];
+    memset(line, 0, LCD_WIDTH);
+
+    char text[23];
+    snprintf(text, sizeof(text), "%s %u/%u", scan->label,
+             (unsigned)scan->measured, (unsigned)scan->total);
+    GUI_DisplaySmallest(text, 2, 25, false, true);
+    snprintf(text, sizeof(text), "S%u", (unsigned)scan->speed);
+    GUI_DisplaySmallest(text, 128, 25, false, true);
+
+    const unsigned int start = 74, end = 113;
+    const unsigned int fill = scan->total ? (uint32_t)(end - start - 1) * scan->visited / scan->total : 0;
+    line[start] = line[end] = 0x3e;
+    for (unsigned int x = start + 1; x < end; x++)
+        line[x] = x - start <= fill ? 0x3e : 0x22;
+    center_line = CENTER_LINE_IN_USE;
+    return true;
 }
 
-void UI_DisplayMainListScan(const UI_MainListScan_t *scan)
+void UI_MAIN_RefreshScanProgress(void)
 {
-    const unsigned int active = gEeprom.TX_VFO == 0 ? 0 : 4;
-    const unsigned int panel = active == 0 ? 4 : 0;
-    char text[22];
-
-    UI_DisplayClear();
-    if (gLowBattery && !gLowBatteryConfirmed) {
-        UI_DisplayPopup("LOW BATTERY");
-        ST7565_BlitFullScreen();
-        return;
-    }
-
-    memcpy(gFrameBuffer[active], BITMAP_VFO_Default, sizeof(BITMAP_VFO_Default));
-    if (scan->frequency)
-        DrawVfoFrequency(scan->frequency, active);
-    if (scan->receiving)
-        GUI_DisplaySmallest("RX", 10, active == 0 ? 1 : 33, false, true);
-    GUI_DisplaySmallest(scan->settings, 3, active * 8 + 17, false, true);
-
-    if (scan->lastChannel != NULL) {
-        snprintf(text, sizeof(text), scan->receiving ? "%.18s" : "LAST %.13s", scan->lastChannel);
-        UI_PrintStringSmallBold(text, 0, 127, 3);
-    }
-
-    UI_PrintStringSmallBold(scan->list, 2, 0, panel);
-    snprintf(text, sizeof(text), "7 %s", scan->speed);
-    UI_PrintStringSmallBoldRight(text, 126, panel);
-    if (scan->total) {
-        snprintf(text, sizeof(text), "%u/%u", (unsigned)(scan->processed - scan->skipped),
-                 (unsigned)scan->total);
-    } else {
-        strcpy(text, "EMPTY LIST 0/0");
-    }
-    UI_PrintStringSmallNormal(text, 2, 0, panel + 1);
-    if (scan->skipped) {
-        snprintf(text, sizeof(text), "%u SKIP", (unsigned)scan->skipped);
-        GUI_DisplaySmallest(text, 128, (panel + 1) * 8 + 1, false, true);
-    }
-
-    uint8_t *bar = &gFrameBuffer[panel + 2][2];
-    const unsigned int width = LCD_WIDTH - 4;
-    const unsigned int fill = scan->total ? (uint32_t)(width - 2) * scan->processed / scan->total : 0;
-    bar[0] = bar[width - 1] = 0x3e;
-    for (unsigned int x = 1; x < width - 1; x++)
-        bar[x] = x <= fill ? 0x3e : 0x22;
-
-    ST7565_BlitFullScreen();
+    if (DrawScanProgress())
+        ST7565_BlitLine(3);
 }
 
 /**
@@ -555,6 +532,7 @@ void UI_DisplayMainListScan(const UI_MainListScan_t *scan)
 void UI_DisplayMain(void)
 {
     char String[22];
+    const bool receiving = !SPECTRUM_ListScanOwnsRadio() && FUNCTION_IsRx();
 
     center_line = CENTER_LINE_NONE;
 
@@ -635,7 +613,7 @@ void UI_DisplayMain(void)
         else
         {   // receiving .. show the RX symbol
             mode = VFO_MODE_RX;
-            if (FUNCTION_IsRx()) {
+            if (receiving) {
                 if (gEeprom.RX_VFO == vfo_num && VfoState[vfo_num] == VFO_STATE_NORMAL) {
                     RxBlinkLed = 1;
                     RxBlinkLedCounter = 0;
@@ -748,7 +726,9 @@ void UI_DisplayMain(void)
                 switch (gEeprom.CHANNEL_DISPLAY_MODE)
                 {
                     case MDF_FREQUENCY: // show the channel frequency
-                        DrawVfoFrequency(frequency, line);
+                        sprintf(String, "%03u.%05u", frequency / 100000, frequency % 100000);
+                        // show the frequency in the main font
+                        UI_PrintString(String, 32, 0, line, 8);
                         break;
 
                     case MDF_CHANNEL:   // show the channel number
@@ -782,7 +762,9 @@ void UI_DisplayMain(void)
             }
             else
             {   // frequency mode
-                DrawVfoFrequency(frequency, line);
+                sprintf(String, "%03u.%05u", frequency / 100000, frequency % 100000);
+                // show the frequency in the main font
+                UI_PrintString(String, 32, 0, line, 8);
 
                 // show the channel symbols
                 const ChannelAttributes_t *att = MR_GetChannelAttributes(displayChannel);
@@ -906,21 +888,22 @@ void UI_DisplayMain(void)
 
     if (center_line == CENTER_LINE_NONE)
     {   // we're free to use the middle line
-        const bool rx = FUNCTION_IsRx();
         if (gSetting_mic_bar && gCurrentFunction == FUNCTION_TRANSMIT) {
             center_line = CENTER_LINE_AUDIO_BAR;
             UI_DisplayAudioBar();
         }
-        else if (rx) {
+        else if (receiving) {
             center_line = CENTER_LINE_RSSI;
             DisplayRSSIBar(false);
+        }
+        else {
+            DrawScanProgress();
         }
     }
 
     // Bottom status: TX/RX indicator, VFO state, PTT/scrambler tag.
     {
         const bool transmitting = (gCurrentFunction == FUNCTION_TRANSMIT);
-        const bool receiving = FUNCTION_IsRx();
         if (transmitting)
             GUI_DisplaySmallestDark("TX", 2, 56, false, false);
         else if (receiving)

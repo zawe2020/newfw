@@ -27,9 +27,17 @@ static uint32_t    hFreq    = 0;
 static const char *hName    = NULL;
 static uint8_t     hQuiet   = 0;
 
+static bool IsListSource(uint8_t source)
+{
+    return source == SCANHAND_SRC_CIV || source == SCANHAND_SRC_MIL || source == SCANHAND_SRC_CIVMIL;
+}
+
 static const char *SourceName(uint8_t src)
 {
     switch (src) {
+        case SCANHAND_SRC_CIV:     return "CIV LIST";
+        case SCANHAND_SRC_MIL:     return "MIL LIST";
+        case SCANHAND_SRC_CIVMIL:  return "CIV+MIL";
         case SCANHAND_SRC_AIRBAND: return "AIRBAND";
         case SCANHAND_SRC_MILAIR:  return "MIL AIR";
         case SCANHAND_SRC_CC:      return "CLOSE CALL";
@@ -76,12 +84,15 @@ void SCANHAND_Start(uint8_t source, uint32_t f, ModulationMode_t mod, const char
 
 void SCANHAND_UserKey(void)
 {
+    if (IsListSource(hSource))
+        SPECTRUM_ClearListProgress();
     hSource = SCANHAND_SRC_NONE;    // keep the label, stop the auto-resume
 }
 
 const char *SCANHAND_Label(void)
 {
-    if (hLabelSrc == SCANHAND_SRC_NONE || gTxVfo == NULL || gTxVfo->pRX == NULL ||
+    if (hLabelSrc == SCANHAND_SRC_NONE || IsListSource(hLabelSrc) ||
+        gTxVfo == NULL || gTxVfo->pRX == NULL ||
         gTxVfo->pRX->Frequency != hFreq || !IS_FREQ_CHANNEL(gEeprom.ScreenChannel))
         return NULL;
     return hName ? hName : SourceName(hLabelSrc);
@@ -130,6 +141,9 @@ void SCANHAND_Tick500ms(void)
     if (src != SCANHAND_SRC_CC)
         SPECTRUM_KeepFloorsOnce();      // seconds later: the floors still hold
     switch (src) {
+        case SCANHAND_SRC_CIV:     APP_RunCivListSpectrum();    break;
+        case SCANHAND_SRC_MIL:     APP_RunMilListSpectrum();    break;
+        case SCANHAND_SRC_CIVMIL:  APP_RunCivMilListSpectrum(); break;
         case SCANHAND_SRC_AIRBAND: APP_RunAirbandSpectrum();    break;
         case SCANHAND_SRC_MILAIR:  APP_RunMilSpectrum();        break;
 #ifdef ENABLE_CLOSE_CALL
