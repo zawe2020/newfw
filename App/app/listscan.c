@@ -54,6 +54,7 @@ static uint8_t        lsSpeed       = 1;
 #define LS_HOT_N        4
 #define LS_HOT_EVERY    12
 #define LS_HOT_KEEP     12000u  // 2 min
+#define LS_DISP_TICKS   4       // screen refresh while sweeping: 40 ms (25 Hz)
 #define LS_SWEEP_R78    0xFFFEu // squelch: open 255 / close 254 = never opens
 
 enum { ST_SWEEP = 0, ST_WAIT, ST_LISTEN };
@@ -299,8 +300,11 @@ static void SweepTick(void)
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
     }
 
-    // the main screen shows where the sweep is (RAM only, ~5 Hz)
-    if (++lsDisp >= 20) {
+    // The main screen shows where the sweep is (RAM only) 25 times a second:
+    // at 5 Hz the frequency, name and progress bar jumped 40-80 channels at
+    // a time ("in blocks"); now they run through continuously. (A redraw +
+    // the 12 MHz SPI blit is ~1-2 ms: the sweep keeps its pace.)
+    if (++lsDisp >= LS_DISP_TICKS) {
         lsDisp = 0;
         VFO_Info_t *v = &gEeprom.VfoInfo[gEeprom.TX_VFO];
         lsF = ChanAt(lsIdx, &lsName);
@@ -399,7 +403,7 @@ void LISTSCAN_Start(uint8_t src)
 
     lsSrc   = src;
     lsIdx   = 0;
-    lsDisp  = 19;                       // show the first channel at once
+    lsDisp  = LS_DISP_TICKS - 1;        // show the first channel at once
     lsHotGap = 0;
     memset(hotF, 0, sizeof(hotF));
     memset(skipF, 0, sizeof(skipF));
@@ -448,7 +452,7 @@ bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
                 const uint16_t j = (uint16_t)(lsCount / 10u ? lsCount / 10u : 1u);
                 lsIdx = (key == KEY_UP) ? (uint16_t)((lsIdx + j) % lsCount)
                                         : (uint16_t)((lsIdx + lsCount - (j % lsCount)) % lsCount);
-                lsDisp = 19;
+                lsDisp = LS_DISP_TICKS - 1;
             }
             break;
         case KEY_7:                     // settle time S1 .. S5
