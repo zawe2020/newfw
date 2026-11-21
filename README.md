@@ -43,7 +43,7 @@ is not in the firmware: every radio keeps and uses its own.
   settled second look (25 ms) applies all three chip-squelch criteria at the
   Sql level's thresholds (RSSI, noise, glitch); a tuned channel whose squelch
   does not open within 0.4 s is skipped for 10 s.
-- **AM squelch scale**: on AM (main screen, list scanner, Close Call airband)
+- **AM squelch scale**: on AM (main screen, list scanner)
   Sql uses 4 dB steps - open -117 + 4 x Sql dBm (Sql1 -113, Sql3 -105, Sql5
   -97, Sql8 -85, Sql9 -81), close 3 dB under; the calibration's RSSI levels
   span only 8 dB over Sql 1-9. FM keeps the calibration.
@@ -54,8 +54,6 @@ is not in the firmware: every radio keeps and uses its own.
   BLMin level): after the light timeout the screen stays lit at that level
   instead of going dark; full brightness on a key and, switched on with
   it, on every call. Reset default ~40 % (level 7).
-- **Close Call gate = Sql**: UP/DOWN set the radio's squelch level; the gate
-  is that level's calibration open RSSI for the band in use.
 - **Scan-to-main** (menu ScnMain, default on): Close Call puts a signal it
   finds on the
   main screen (VFO frequency, AM/FM, filter, step; the channel name in the
@@ -92,7 +90,7 @@ is not in the firmware: every radio keeps and uses its own.
   takes away (antenna-referenced, no dropouts on cuts), menu AM BW
   (AUTO / 25k / 12.5k / 6.25k, default AUTO: per band - civil airband
   12.5k, mil UHF AM 25k; FM low-VHF / marine / SATCOM 25k, PMR / ham 12.5k,
-  set by the list scanner, Close Call, scan-to-main and a typed airband
+  set by the list scanner and a typed airband
   frequency), AM squelch open/close delay 2/2, and
   airband defaults (a typed 108-137 MHz frequency selects AM + 8.33 kHz).
   Ours on top: the gain jumps back up when the level is 20 dB+ under the

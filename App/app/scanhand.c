@@ -49,12 +49,15 @@ void SCANHAND_Start(uint8_t source, uint32_t f, ModulationMode_t mod, const char
     RADIO_InitInfo(vfo, FREQ_CHANNEL, f);
     vfo->Modulation = mod;
 
-    // Filter per band (radio.c RADIO_BestBandwidth; AM via AM BW AUTO)
-    vfo->CHANNEL_BANDWIDTH = RADIO_BestBandwidth(f, mod);
+    // Filter: AM (airband / mil air) and the low-VHF tactical FM channels
+    // wide; other FM captures (Close Call: PMR, business ...) narrow.
+    // (Close Call hand-off exactly as V0.0.108.)
+    vfo->CHANNEL_BANDWIDTH = (mod == MODULATION_AM || f < 10800000u)
+                                 ? BANDWIDTH_WIDE : BANDWIDTH_NARROW;
 
     // Step: civil airband on the 8.33 kHz raster, military UHF AM on 25 kHz,
     // FM on 12.5 kHz.
-    uint8_t step = (vfo->CHANNEL_BANDWIDTH == BANDWIDTH_WIDE) ? STEP_25kHz : STEP_12_5kHz;
+    uint8_t step = STEP_12_5kHz;
     if (mod == MODULATION_AM)
         step = (f >= 10800000u && f <= 13700000u) ? STEP_8_33kHz : STEP_25kHz;
     vfo->STEP_SETTING  = step;
