@@ -37,16 +37,16 @@
 #include "ui/ui.h"
 
 // Settle time after a retune before the RSSI read, key 7: S1 1.5 ms (the
-// spectrum's wait) / S2 3 ms (default) / S3 6 ms; channels per 10 ms tick
-// to match. The quick reading still comes out a little under the settled
+// spectrum's wait) / S2 3 ms (default) / S3 6 ms / S4 10 ms / S5 15 ms;
+// channels per 10 ms tick to match. The quick reading still comes out a little under the settled
 // level: a channel is a candidate from 4 dB under the Sql open level, the
 // settled second look (25 ms) must reach the open level itself.
-static const uint16_t lsSettleUs[3] = {1500, 3000, 6000};
-static const uint8_t  lsPerTick[3]  = {4, 2, 1};
+static const uint16_t lsSettleUs[5] = {1500, 3000, 6000, 10000, 15000};
+static const uint8_t  lsPerTick[5]  = {4, 2, 1, 1, 1};
 static uint8_t        lsSpeed       = 1;
 #define LS_CAND_MARGIN  8       // raw (0.5 dB): 4 dB
 #define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
-#define LS_WAIT_TICKS   60      // tuned: 0.6 s for the chip squelch to open
+#define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
 #define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
 #define LS_SKIP_N       8
 #define LS_SKIP_SHORT   1000u   // 10 s: tuned but the squelch stayed shut
@@ -174,21 +174,21 @@ static uint16_t OpenRssi(uint32_t f)
     return (uint16_t)(RADIO_SqlThreshold(f, 0) + (ModFor(f) == MODULATION_FM ? 4u : 0u));
 }
 
-// Second look at a candidate: still over the open RSSI, and - unless it is
-// 6 dB over it anyway - the noise indicator under the Sql level's open
-// noise threshold (what the chip squelch checks too): no tuning on a noise
-// spike. The main screen's squelch then has the last word.
+// Second look at a candidate, 25 ms later, with all three criteria of the
+// chip squelch at the Sql level's calibration thresholds: RSSI over the open
+// level, noise indicator AND glitch indicator under their open thresholds.
+// (V0.0.113/114 skipped the glitch criterion: on a well settled sweep (S3)
+// plain noise over the RSSI level got through, every such channel was tuned
+// and waited 0.6 s for a squelch that never opened - "a second a channel".)
 static bool Verify(uint32_t f)
 {
     SYSTEM_DelayMs(LS_VERIFY_MS);
     BK4819_GetRSSI();
-    const uint16_t r = BK4819_GetRSSI();
-    const uint16_t open = OpenRssi(f);
-    if (r < open)
+    if (BK4819_GetRSSI() < OpenRssi(f))
         return false;
-    if (r >= open + 12u)
-        return true;
-    return BK4819_GetExNoiceIndicator() <= RADIO_SqlThreshold(f, 2);
+    if (BK4819_GetExNoiceIndicator() > RADIO_SqlThreshold(f, 2))
+        return false;
+    return BK4819_GetGlitchIndicator() <= RADIO_SqlThreshold(f, 5);
 }
 
 // AIRBAND sweeps the 25 kHz raster; 2 of 3 European 8.33 kHz channels sit
@@ -452,8 +452,8 @@ bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
                 lsDisp = 19;
             }
             break;
-        case KEY_7:                     // settle time S1 / S2 / S3
-            lsSpeed = (uint8_t)((lsSpeed + 1u) % 3u);
+        case KEY_7:                     // settle time S1 .. S5
+            lsSpeed = (uint8_t)((lsSpeed + 1u) % 5u);
             break;
         case KEY_SIDE1:
             if (lsState != ST_SWEEP) {  // block this frequency for good

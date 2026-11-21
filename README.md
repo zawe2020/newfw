@@ -34,9 +34,11 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   channels are re-measured every 12 steps for 2 min. Keys: EXIT stop (stays
   on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
   SIDE1 block the frequency for good, 7 the settle time per channel (S1
-  1.5 ms / S2 3 ms default / S3 6 ms). A channel is a candidate from 4 dB
-  under the Sql open level (the quick reading comes out low); the settled
-  second look must reach the open level itself.
+  1.5 / S2 3 (default) / S3 6 / S4 10 / S5 15 ms). A channel is a candidate
+  from 4 dB under the Sql open level (the quick reading comes out low); the
+  settled second look (25 ms) applies all three chip-squelch criteria at the
+  Sql level's thresholds (RSSI, noise, glitch); a tuned channel whose squelch
+  does not open within 0.4 s is skipped for 10 s.
 - **Always-on display** (menu AOD, OFF / DIM 1-9): after the light timeout
   the screen stays lit at that dim level (it is BLMin) instead of going
   dark; full brightness on a key and, switched on with it, on every call.
