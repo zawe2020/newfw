@@ -1573,135 +1573,8 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
 }
 
 // Spectrum view of the last peak search (while searching and while locked).
-static void CC_RenderSpectrum(void)
-{
-    char line[24];
+// (CC_RenderSpectrum removed: no spectrum view on the Close Call screen)
 
-    // Row 0: frequency (searching: the capture; locked: the channel) + state
-    CC_FormatFreq(line, sizeof(line), ccLocked ? ccFoundFreq : ccSpecMarkF);
-    UI_PrintStringSmallNormal(line, 0, 0, 0);
-    {
-        const char *st = ccPeakBusy ? "PEAK" :
-                         (ccGoneMs > 0) ? "WAIT" : (ccSilentMs > 0) ? "WEAK" : "RX";
-        CC_PrintSmallBoldRight(st, 128);
-    }
-
-    // Row 1: hint (e.g. TONE SQL ON), live level while locked, progress while searching
-    if (ccThrHintMs > 0) {
-        snprintf(line, sizeof(line), "MIN %ddBm<", (int)ccMinDbm);   // UP/DOWN
-    } else if (ccHintMs > 0 && ccHintMsg) {
-        snprintf(line, sizeof(line), "%s", ccHintMsg);
-    } else if (ccLocked) {
-        const uint16_t r = ccRssiAvg ? ccRssiAvg : ccRssi;
-        snprintf(line, sizeof(line), "%ddBm %lus", (int)(r >> 1) - 160,
-                 (unsigned long)(ccLockMs / 1000u));
-        // tone found on this carrier (CTCSS Hz / DCS code), '*' = present now
-        if (ccToneType == CC_LOG_TONE_CTCSS && ccToneCode < 50) {
-            const uint16_t t = CTCSS_Options[ccToneCode];
-            snprintf(line + strlen(line), sizeof(line) - strlen(line), " %s%u.%u%s",
-                     ccToneSql ? "T" : "", (unsigned)(t / 10), (unsigned)(t % 10),
-                     (ccToneSql && CC_ToneOk()) ? "*" : "");
-        } else if (ccToneType == CC_LOG_TONE_DCS && ccToneCode < 104) {
-            snprintf(line + strlen(line), sizeof(line) - strlen(line), " %sD%03o%s",
-                     ccToneSql ? "T" : "", (unsigned)DCS_Options[ccToneCode],
-                     (ccToneSql && CC_ToneOk()) ? "*" : "");
-        }
-    } else {
-        snprintf(line, sizeof(line), "+-500k  %u/%u", (unsigned)ccSpecN, (unsigned)ccSpecTotal);
-    }
-    UI_PrintStringSmallNormal(line, 0, 0, 1);
-
-    // ---- Graph (y 17..46): one solid bar per channel ----------------------
-    const bool air = CC_IsAirbandForFreq(ccLocked ? ccFoundFreq : ccSpecMarkF);
-    const uint16_t gate = CC_GateRssi(air);
-    uint16_t lo = 0xFFFF, hi = 0;
-    for (uint8_t k = 0; k < ccSpecN; k++) {
-        const uint16_t v = ccSpec[k];
-        if (v == 0) continue;
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-    }
-    const uint8_t yTop = 17, yBot = 46;
-    if (hi != 0 && ccSpecTotal > 1) {
-        // scale: from just under the quietest channel, at least 20 dB tall,
-        // and the gate always inside the picture
-        lo = (lo > 4u) ? (uint16_t)(lo - 4u) : 0u;
-        if (gate && gate < 0xFFF0u && gate + 4u > hi) hi = (uint16_t)(gate + 4u);
-        if (hi < (uint16_t)(lo + 40u)) hi = (uint16_t)(lo + 40u);
-        #define CC_Y(v) ((uint8_t)(yBot - (uint32_t)((v) < lo ? 0 : ((v) > hi ? hi - lo : (v) - lo)) * (yBot - yTop) / (hi - lo)))
-
-        const uint32_t span = ccSpecStep * (uint32_t)(ccSpecTotal - 1);
-        const uint32_t mf   = ccLocked ? ccFoundFreq : ccSpecMarkF;
-        const int16_t  mk   = (span && mf >= ccSpecLo && mf <= ccSpecLo + span)
-                                  ? (int16_t)((mf - ccSpecLo + ccSpecStep / 2) / ccSpecStep) : -1;
-
-        for (uint8_t k = 0; k < ccSpecN && k < ccSpecTotal; k++) {
-            uint16_t v = ccSpec[k];
-            if (k == mk && ccLocked) v = ccRssiAvg ? ccRssiAvg : ccRssi;   // live
-            if (v == 0) continue;
-            // bar k covers x0..x1 (1 px gap when there is room)
-            const uint8_t x0 = (uint8_t)((uint32_t)k * 128u / ccSpecTotal);
-            uint8_t x1 = (uint8_t)((uint32_t)(k + 1) * 128u / ccSpecTotal);
-            if (x1 > x0 + 1) x1--;
-            if (x1 > 127) x1 = 127;
-            const uint8_t y0 = CC_Y(v);
-            for (uint8_t x = x0; x < x1 || x == x0; x++)
-                for (uint8_t y = y0; y <= yBot; y++)
-                    gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
-        }
-
-        // gate line (dotted): what stands above it is a capture
-        if (gate && gate < hi) {
-            const uint8_t gy = CC_Y(gate);
-            for (uint8_t x = 0; x < 128; x += 3)
-                gFrameBuffer[gy >> 3][x] ^= (uint8_t)(1u << (gy & 7));
-        }
-        // the minimum dBm set with UP/DOWN, left above the gate line
-        {
-            const uint8_t gy = (gate && gate < hi) ? CC_Y(gate) : yTop + 6;
-            snprintf(line, sizeof(line), "MIN%d", (int)ccMinDbm);
-            GUI_DisplaySmallest(line, 0, (uint8_t)(gy > yTop + 6 ? gy - 6 : yTop), false, true);
-        }
-
-        // marker: small arrow above the found / locked channel
-        if (mk >= 0) {
-            const uint8_t mx = (uint8_t)(((uint32_t)mk * 128u + 64u) / ccSpecTotal);
-            uint16_t v = ccSpec[mk];
-            if (ccLocked) v = ccRssiAvg ? ccRssiAvg : ccRssi;
-            uint8_t ty = (uint8_t)(CC_Y(v) > yTop + 3 ? CC_Y(v) - 4 : yTop);
-            for (int8_t d = -2; d <= 2; d++) {
-                const int16_t x = (int16_t)mx + d;
-                if (x < 0 || x > 127) continue;
-                const uint8_t h = (uint8_t)(3 - (d < 0 ? -d : d));   // 3,2,1
-                for (uint8_t y = ty; y < ty + h; y++)
-                    gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
-            }
-        }
-
-        // dBm scale (top-right / bottom-right)
-        snprintf(line, sizeof(line), "%d", (int)(hi >> 1) - 160);
-        GUI_DisplaySmallest(line, 128, yTop, false, true);
-        snprintf(line, sizeof(line), "%d", (int)(lo >> 1) - 160);
-        GUI_DisplaySmallest(line, 128, yBot - 5, false, true);
-        #undef CC_Y
-    }
-
-    // ---- Axis: ticks at -500k / -250k / centre / +250k / +500k ------------
-    for (uint8_t t = 0; t <= 4; t++) {
-        const uint8_t x = (uint8_t)(t == 4 ? 127 : t * 32u);
-        for (uint8_t y = yBot + 1; y <= yBot + 2 + (t == 2 ? 1 : 0); y++)
-            gFrameBuffer[y >> 3][x] |= (uint8_t)(1u << (y & 7));
-    }
-    {
-        const uint32_t cF = ccSpecLo + ccSpecStep * (uint32_t)(ccSpecTotal / 2u);
-        GUI_DisplaySmallest("-500k", 0, 50, false, true);
-        GUI_DisplaySmallest("+500k", 128, 50, false, true);
-        CC_FormatFreq(line, sizeof(line), cF);
-        GUI_DisplaySmallest(line, (uint8_t)(64 - strlen(line) * 2), 50, false, true);
-    }
-
-    ST7565_BlitFullScreen();
-}
 
 // Pre-lock takeover: the +-500 kHz search keeps the counter blind for
 // 1.5-2 s. For a weak FM capture, run one counter gate afterwards: a carrier
@@ -2180,11 +2053,8 @@ static void CC_Render(void)
     const char *presetName = ccPresets[ccPreset].name;
     const bool browsing = (ccDiscoveryView > 0 && ccDiscoveryView <= ccDiscoveryCount);
 
-    // Peak search running, or listening to what it found: spectrum view
-    if (!browsing && ccSpecValid && (ccPeakBusy || ccLocked)) {
-        CC_RenderSpectrum();
-        return;
-    }
+    // (The +-0.5 MHz peak search still runs on every capture, in the
+    // background: no spectrum view any more, user request.)
 
     // ---- Row 0: band (left) + state (right, bold) ------------------------
     if (browsing) {

@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "app/action.h"
+#include "app/listscan.h"
 #include "app/app.h"
 #include "app/common.h"
 #include "app/spectrum.h"
@@ -143,7 +144,7 @@ void ACTION_Handle(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
     if ((Key == KEY_SIDE1 || Key == KEY_SIDE2) && gScreenToDisplay == DISPLAY_MAIN)
     {
         if (!bKeyPressed)      // release: launch with the key already up
-            APP_RunSatcomSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_SATCOM);   // main screen, no spectrum
         return;                // swallow press/hold/release on the home screen
     }
 

@@ -19,6 +19,11 @@ enum
     LISTSCAN_SRC_SAT,          // SAT LIST (FM)
     LISTSCAN_SRC_AIRBAND,      // AIRBAND 118.000-136.975, 25 kHz + 8.33 centring
     LISTSCAN_SRC_MILAIR,       // MIL AIR 225.000-399.975, 25 kHz
+    LISTSCAN_SRC_PMR,          // PMR446, 16 channels
+    LISTSCAN_SRC_UHF,          // UHF 400-470 MHz, 25 kHz + 12.5 kHz centring
+    LISTSCAN_SRC_SATCOM,       // SATCOM 243-270 MHz, 25 kHz, FM + AFC
+    LISTSCAN_SRC_CHANNELS,     // the memory channels of the active scan list
+    LISTSCAN_SRC_RANGE,        // +-1 MHz around the VFO, the VFO's step
 };
 
 void LISTSCAN_Start(uint8_t src);

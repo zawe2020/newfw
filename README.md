@@ -26,9 +26,13 @@ is not in the firmware: every radio keeps and uses its own.
     dBm scale uses the calibration of the band being scanned (as the main
     S-meter does), not that of the band the VFO happens to be on;
   - spectrum settings are saved ~1 s after a change.
-- **Main-screen scanner** (`App/app/listscan.c`, Quick Menu AIRBAND SCAN,
-  CIV LIST, MIL AIR SCAN, MIL LIST, CIV+MIL LIST, SAT LIST): no spectrum
-  screen. The main screen shows the swept frequency, list position, Sql
+- **Main-screen scanner** (`App/app/listscan.c`): every scan except BAND SCAN
+  (Quick Menu AIRBAND SCAN, CIV LIST, MIL AIR SCAN, MIL LIST, CIV+MIL LIST,
+  PMR446 SCAN (16 ch), UHF SCAN (400-470, 25 kHz + 12.5 kHz centring),
+  CHANNEL SCAN (memory channels of the active list, their modulation and
+  name), RANGE SCAN (+-1 MHz around the VFO, its step), SATCOM SCAN
+  (243-270 MHz, FM + AFC), SAT LIST; F+6 / F+9 range, F+7 channels, SIDE1 /
+  SIDE2 on the main screen SATCOM): no spectrum screen. The main screen shows the swept frequency, list position, Sql
   level, a progress bar and the channel name. A channel whose RSSI reaches
   the radio's own squelch open level (menu Sql, the calibration table of its
   band) and passes a second look (RSSI + noise indicator) is tuned on the
@@ -54,7 +58,9 @@ is not in the firmware: every radio keeps and uses its own.
   BLMin level): after the light timeout the screen stays lit at that level
   instead of going dark; full brightness on a key and, switched on with
   it, on every call. Reset default ~40 % (level 7).
-- **Close Call** listens on its own screen, exactly as V0.0.101 (no hand-off
+- **Close Call** listens on its own screen, exactly as V0.0.101, without the
+  spectrum view (the +-0.5 MHz peak search per capture runs in the
+  background) (no hand-off
   to the main screen; minimum dBm on UP/DOWN); on its screen the AM servo,
   AM noise gate, chip squelch delays (5 / 3) and audio filters (expander
   1:2, RxNR) run as in V0.0.101, the main screen and the list scanner use

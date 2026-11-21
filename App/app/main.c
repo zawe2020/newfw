@@ -214,15 +214,13 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
             }
             break;
         case KEY_6:
-            APP_RunSpectrum();
-            gRequestDisplayScreen = DISPLAY_MAIN;
+            // F+6: range scan around the VFO (main screen, no spectrum)
+            LISTSCAN_Start(LISTSCAN_SRC_RANGE);
             break;
 
         case KEY_7:
             // F+7: channel scan (memory channels of the active scan list).
-            SPECTRUM_SetScanSource(1);
-            APP_RunSpectrum();
-            gRequestDisplayScreen = DISPLAY_MAIN;
+            LISTSCAN_Start(LISTSCAN_SRC_CHANNELS);
             break;
 
         case KEY_8:
@@ -233,9 +231,8 @@ static void processFKeyFunction(const KEY_Code_t Key, const bool beep)
             break;
 
         case KEY_9:
-            // F+9: spectrum scan (the new engine has its own FREQ input).
-            APP_RunSpectrum();
-            gRequestDisplayScreen = DISPLAY_MAIN;
+            // F+9: range scan around the VFO (main screen, no spectrum)
+            LISTSCAN_Start(LISTSCAN_SRC_RANGE);
             break;
         case KEY_UP:
         case KEY_DOWN:
@@ -638,10 +635,10 @@ static bool MAIN_QuickMenu(void)
             LISTSCAN_Start(LISTSCAN_SRC_CIVMIL);
             break;
         case 5:
-            APP_RunPmrSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_PMR);
             break;
         case 6:
-            APP_RunUhfSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_UHF);
             break;
         default:
             break;
@@ -653,9 +650,8 @@ static bool MAIN_QuickMenu(void)
 
     switch (sel) {
         case 0:
-            // CHANNEL SCAN: sweep the memory channels of the active list.
-            SPECTRUM_SetScanSource(1);
-            APP_RunSpectrum();
+            // CHANNEL SCAN: the memory channels of the active list (main screen)
+            LISTSCAN_Start(LISTSCAN_SRC_CHANNELS);
             break;
         case 1:
             // BAND SCAN: sweep the stored band entries.
@@ -663,11 +659,11 @@ static bool MAIN_QuickMenu(void)
             APP_RunSpectrum();
             break;
         case 2:
-            // RANGE SCAN: sweep around the current VFO frequency.
-            APP_RunSpectrum();
+            // RANGE SCAN: +-1 MHz around the VFO frequency (main screen)
+            LISTSCAN_Start(LISTSCAN_SRC_RANGE);
             break;
         case 3:
-            APP_RunSatcomSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_SATCOM);
             break;
         case 4:
             LISTSCAN_Start(LISTSCAN_SRC_SAT);

@@ -23,6 +23,7 @@
 #endif
 #include "driver/bk4819.h"
 #include "driver/bk4819-regs.h"
+#include "driver/py25q16.h"
 #include "driver/gpio.h"
 #include "driver/keyboard.h"
 #include "driver/st7565.h"
@@ -75,25 +76,48 @@ static uint8_t     lsHotGap = 0, lsHotNext = 0;
 static uint32_t    hotF[LS_HOT_N], hotT[LS_HOT_N];
 static uint32_t    skipF[LS_SKIP_N], skipUntil[LS_SKIP_N];
 static uint8_t     skipNext = 0;
+static ModulationMode_t lsChMod = MODULATION_FM;  // CHANNELS: the channel's / RANGE: the VFO's
+static char        lsChName[17];
 
 bool LISTSCAN_Active(void)   { return lsSrc != LISTSCAN_SRC_NONE; }
 bool LISTSCAN_Sweeping(void) { return lsSrc != LISTSCAN_SRC_NONE && lsState == ST_SWEEP; }
 
 static uint32_t AbsD(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
 
+// Channel i of the scan; 0 = not a channel (empty memory / not in the list).
 static uint32_t ChanAt(uint16_t i, const char **name)
 {
     if (lsList)
         return SPECTRUM_ListEntry(lsList, i, name);
+    if (lsSrc == LISTSCAN_SRC_CHANNELS) {
+        if (name) *name = 0;
+        if (!RADIO_CheckValidChannel(i, true, gEeprom.SCAN_LIST_DEFAULT))
+            return 0;
+        uint8_t flags = 0;
+        PY25Q16_ReadBuffer(ADRESS_CHANNELS + (uint32_t)i * 16u + 11u, &flags, 1);
+        lsChMod = ((flags >> 4) < MODULATION_UKNOWN) ? (ModulationMode_t)(flags >> 4) : MODULATION_FM;
+        if (name) {
+            SETTINGS_FetchChannelName(lsChName, i);
+            lsChName[sizeof(lsChName) - 1] = 0;
+            *name = lsChName[0] ? lsChName : 0;
+        }
+        return SETTINGS_FetchChannelFrequency(i);
+    }
     if (name) *name = 0;
     return lsStart + (uint32_t)i * lsStep;
 }
 
 static ModulationMode_t ModFor(uint32_t f)
 {
-    if (lsSrc == LISTSCAN_SRC_SAT || f < 10800000u)   // SATCOM, DHC low-VHF
-        return MODULATION_FM;
-    return MODULATION_AM;
+    switch (lsSrc) {
+        case LISTSCAN_SRC_SAT: case LISTSCAN_SRC_SATCOM:
+        case LISTSCAN_SRC_PMR: case LISTSCAN_SRC_UHF:
+            return MODULATION_FM;
+        case LISTSCAN_SRC_CHANNELS: case LISTSCAN_SRC_RANGE:
+            return (f >= 10800000u && f <= 13700000u) ? MODULATION_AM : lsChMod;
+        default:                                       // aviation
+            return (f < 10800000u) ? MODULATION_FM : MODULATION_AM;   // DHC low-VHF FM
+    }
 }
 
 static bool Skipped(uint32_t f)
@@ -205,14 +229,18 @@ static bool Verify(uint32_t f)
 
 // AIRBAND sweeps the 25 kHz raster; 2 of 3 European 8.33 kHz channels sit
 // 8.33 kHz off it: listen on the strongest of f - 8.33, f, f + 8.33.
+// UHF / SATCOM sweep the 25 kHz raster; channels sit on the 12.5 kHz one
+// too: listen on the strongest of f - 12.5, f, f + 12.5 kHz.
 static uint32_t Centre833(uint32_t f)
 {
-    if (lsSrc != LISTSCAN_SRC_AIRBAND)
+    const int32_t off = (lsSrc == LISTSCAN_SRC_AIRBAND) ? 833 :
+                        (lsSrc == LISTSCAN_SRC_UHF || lsSrc == LISTSCAN_SRC_SATCOM) ? 1250 : 0;
+    if (off == 0)
         return f;
     uint32_t best = f;
     uint32_t bestR = 0;
     for (int8_t d = -1; d <= 1; d++) {
-        const uint32_t c = f + (uint32_t)((int32_t)d * 833);
+        const uint32_t c = f + (uint32_t)((int32_t)d * off);
         if (SPECTRUM_IsPermanentlyBlocked(c))
             continue;
         uint32_t sum = 0;
@@ -300,8 +328,13 @@ static void SweepTick(void)
         if (HotCheck())
             return;
         const char *name;
-        const uint32_t f = ChanAt(lsIdx, &name);
-        if (!SPECTRUM_IsPermanentlyBlocked(f) && !Skipped(f)) {
+        uint32_t f = ChanAt(lsIdx, &name);
+        // memory channels: run over empty / unlisted slots without a reading
+        for (uint8_t k = 0; f == 0 && k < 64; k++) {
+            lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+            f = ChanAt(lsIdx, &name);
+        }
+        if (f && !SPECTRUM_IsPermanentlyBlocked(f) && !Skipped(f)) {
             const uint16_t r = Measure(f);
             if (r + LS_CAND_MARGIN >= OpenRssi(f) && Verify(f)) {
                 Found(f, name);
@@ -318,11 +351,14 @@ static void SweepTick(void)
     if (++lsDisp >= LS_DISP_TICKS) {
         lsDisp = 0;
         VFO_Info_t *v = &gEeprom.VfoInfo[gEeprom.TX_VFO];
-        lsF = ChanAt(lsIdx, &lsName);
-        if (!lsList)
-            lsName = 0;
-        v->freq_config_RX.Frequency = lsF;
-        v->Modulation = ModFor(lsF);
+        const char *nm;
+        const uint32_t f = ChanAt(lsIdx, &nm);
+        if (f) {                        // (an empty memory slot: keep the last)
+            lsF    = f;
+            lsName = (lsList || lsSrc == LISTSCAN_SRC_CHANNELS) ? nm : 0;
+            v->freq_config_RX.Frequency = lsF;
+            v->Modulation = ModFor(lsF);
+        }
         gUpdateDisplay = true;
     }
 }
@@ -392,13 +428,30 @@ void LISTSCAN_Start(uint8_t src)
         case LISTSCAN_SRC_SAT:     lsList = 4; break;
         case LISTSCAN_SRC_AIRBAND: lsStart = 11800000u; lsStep = 2500u; break;
         case LISTSCAN_SRC_MILAIR:  lsStart = 22500000u; lsStep = 2500u; break;
+        case LISTSCAN_SRC_PMR:     lsStart = 44600625u; lsStep = 1250u; lsCount = 16; break;
+        case LISTSCAN_SRC_UHF:     lsStart = 40000000u; lsStep = 2500u; lsCount = 2801; break;
+        case LISTSCAN_SRC_SATCOM:  lsStart = 24300000u; lsStep = 2500u; lsCount = 1081; break;
+        case LISTSCAN_SRC_CHANNELS: lsCount = MR_CHANNEL_LAST + 1u; break;
+        case LISTSCAN_SRC_RANGE: {
+            const VFO_Info_t *v = &gEeprom.VfoInfo[gEeprom.TX_VFO];
+            const uint32_t c = v->pRX ? v->pRX->Frequency : v->freq_config_RX.Frequency;
+            uint32_t st = v->StepFrequency ? v->StepFrequency : 1250u;
+            uint32_t half = 100000u / st;       // +-1 MHz ...
+            if (half > 400u) half = 400u;       // ... at most 801 steps
+            if (half * st > c) half = c / st;
+            lsStep  = st;
+            lsStart = c - half * st;
+            lsCount = (uint16_t)(2u * half + 1u);
+            lsChMod = v->Modulation;
+            break;
+        }
         default: return;
     }
     if (lsList)
         lsCount = SPECTRUM_ListCount(lsList);
     else if (src == LISTSCAN_SRC_AIRBAND)
         lsCount = (uint16_t)((13667500u - lsStart) / lsStep + 1u);   // to 136.675 (VDL above)
-    else
+    else if (src == LISTSCAN_SRC_MILAIR)
         lsCount = (uint16_t)((39997500u - lsStart) / lsStep + 1u);
     if (lsCount == 0)
         return;
@@ -413,7 +466,7 @@ void LISTSCAN_Start(uint8_t src)
         gEeprom.ScreenChannel = FREQ_CHANNEL;     // VFO mode
         SETTINGS_SaveVfoIndices();
     }
-    gSetting_satcom_afc = (src == LISTSCAN_SRC_SAT);
+    gSetting_satcom_afc = (src == LISTSCAN_SRC_SAT || src == LISTSCAN_SRC_SATCOM);
 
     lsSrc   = src;
     lsIdx   = 0;
@@ -432,8 +485,10 @@ void LISTSCAN_Stop(void)
     if (lsSrc == LISTSCAN_SRC_NONE)
         return;
     const bool sweeping = lsState == ST_SWEEP;
-    if (sweeping)
-        lsF = ChanAt(lsIdx, 0);
+    if (sweeping) {
+        const uint32_t f = ChanAt(lsIdx, 0);
+        if (f) lsF = f;
+    }
     gListScanActive = false;
     if (sweeping)
         Tune(lsF);                       // leave the radio on the shown channel
@@ -495,6 +550,11 @@ static const char *SrcName(void)
         case LISTSCAN_SRC_SAT:     return "SAT";
         case LISTSCAN_SRC_AIRBAND: return "AIR";
         case LISTSCAN_SRC_MILAIR:  return "MIL AIR";
+        case LISTSCAN_SRC_PMR:     return "PMR";
+        case LISTSCAN_SRC_UHF:     return "UHF";
+        case LISTSCAN_SRC_SATCOM:  return "SATCOM";
+        case LISTSCAN_SRC_CHANNELS: return "CH";
+        case LISTSCAN_SRC_RANGE:   return "RANGE";
         default:                   return "";
     }
 }
