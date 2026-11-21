@@ -45,6 +45,7 @@ void UI_DisplayAudioBar(void);
 void UI_DisplayAudioScope(void);
 #endif
 void UI_MAIN_TimeSlice500ms(void);
+void UI_MAIN_RefreshScanProgress(void);
 void UI_DisplayMain(void);
 
 #ifdef ENABLE_AGC_SHOW_DATA

@@ -27,6 +27,11 @@ static uint32_t    hFreq    = 0;
 static const char *hName    = NULL;
 static uint8_t     hQuiet   = 0;
 
+static bool IsListSource(uint8_t source)
+{
+    return source == SCANHAND_SRC_CIV || source == SCANHAND_SRC_MIL || source == SCANHAND_SRC_CIVMIL;
+}
+
 static const char *SourceName(uint8_t src)
 {
     switch (src) {
@@ -79,12 +84,15 @@ void SCANHAND_Start(uint8_t source, uint32_t f, ModulationMode_t mod, const char
 
 void SCANHAND_UserKey(void)
 {
+    if (IsListSource(hSource))
+        SPECTRUM_ClearListProgress();
     hSource = SCANHAND_SRC_NONE;    // keep the label, stop the auto-resume
 }
 
 const char *SCANHAND_Label(void)
 {
-    if (hLabelSrc == SCANHAND_SRC_NONE || gTxVfo == NULL || gTxVfo->pRX == NULL ||
+    if (hLabelSrc == SCANHAND_SRC_NONE || IsListSource(hLabelSrc) ||
+        gTxVfo == NULL || gTxVfo->pRX == NULL ||
         gTxVfo->pRX->Frequency != hFreq || !IS_FREQ_CHANNEL(gEeprom.ScreenChannel))
         return NULL;
     return hName ? hName : SourceName(hLabelSrc);

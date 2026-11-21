@@ -473,6 +473,40 @@ void UI_MAIN_TimeSlice500ms(void)
 // MAIN DISPLAY RENDERING
 // ============================================================================
 
+static bool DrawScanProgress(void)
+{
+    const SpectrumListProgress *scan = SPECTRUM_ListProgress();
+    if (scan == NULL || (gEeprom.KEY_LOCK && gKeypadLocked > 0) ||
+        (gLowBattery && !gLowBatteryConfirmed))
+        return false;
+
+    // This strip shares the center row with the S-meter. Leave the VFOs,
+    // their indicators and the main status line to the normal renderer.
+    uint8_t *line = gFrameBuffer[3];
+    memset(line, 0, LCD_WIDTH);
+
+    char text[23];
+    snprintf(text, sizeof(text), "%s %u/%u", scan->label,
+             (unsigned)scan->measured, (unsigned)scan->total);
+    GUI_DisplaySmallest(text, 2, 25, false, true);
+    snprintf(text, sizeof(text), "S%u", (unsigned)scan->speed);
+    GUI_DisplaySmallest(text, 128, 25, false, true);
+
+    const unsigned int start = 74, end = 113;
+    const unsigned int fill = scan->total ? (uint32_t)(end - start - 1) * scan->visited / scan->total : 0;
+    line[start] = line[end] = 0x3e;
+    for (unsigned int x = start + 1; x < end; x++)
+        line[x] = x - start <= fill ? 0x3e : 0x22;
+    center_line = CENTER_LINE_IN_USE;
+    return true;
+}
+
+void UI_MAIN_RefreshScanProgress(void)
+{
+    if (DrawScanProgress())
+        ST7565_BlitLine(3);
+}
+
 /**
  * @brief Render main frequency/channel display
  * 
@@ -498,6 +532,7 @@ void UI_MAIN_TimeSlice500ms(void)
 void UI_DisplayMain(void)
 {
     char String[22];
+    const bool receiving = !SPECTRUM_ListScanOwnsRadio() && FUNCTION_IsRx();
 
     center_line = CENTER_LINE_NONE;
 
@@ -578,7 +613,7 @@ void UI_DisplayMain(void)
         else
         {   // receiving .. show the RX symbol
             mode = VFO_MODE_RX;
-            if (FUNCTION_IsRx()) {
+            if (receiving) {
                 if (gEeprom.RX_VFO == vfo_num && VfoState[vfo_num] == VFO_STATE_NORMAL) {
                     RxBlinkLed = 1;
                     RxBlinkLedCounter = 0;
@@ -853,21 +888,22 @@ void UI_DisplayMain(void)
 
     if (center_line == CENTER_LINE_NONE)
     {   // we're free to use the middle line
-        const bool rx = FUNCTION_IsRx();
         if (gSetting_mic_bar && gCurrentFunction == FUNCTION_TRANSMIT) {
             center_line = CENTER_LINE_AUDIO_BAR;
             UI_DisplayAudioBar();
         }
-        else if (rx) {
+        else if (receiving) {
             center_line = CENTER_LINE_RSSI;
             DisplayRSSIBar(false);
+        }
+        else {
+            DrawScanProgress();
         }
     }
 
     // Bottom status: TX/RX indicator, VFO state, PTT/scrambler tag.
     {
         const bool transmitting = (gCurrentFunction == FUNCTION_TRANSMIT);
-        const bool receiving = FUNCTION_IsRx();
         if (transmitting)
             GUI_DisplaySmallestDark("TX", 2, 56, false, false);
         else if (receiving)

@@ -201,6 +201,18 @@ const char *SPECTRUM_KnownName(uint32_t f);
 // Scan-to-main: the next run of the same scan keeps its learned noise floors.
 void SPECTRUM_KeepFloorsOnce(void);
 void SPECTRUM_SetScanSource(uint8_t source);
+
+typedef struct {
+    char label[6];
+    uint16_t measured;
+    uint16_t visited;
+    uint16_t total;
+    uint8_t speed;
+} SpectrumListProgress;
+
+const SpectrumListProgress *SPECTRUM_ListProgress(void);
+bool SPECTRUM_ListScanOwnsRadio(void);
+void SPECTRUM_ClearListProgress(void);
 void ClearSettings(void);
 
 #endif /* ifndef SPECTRUM_H */

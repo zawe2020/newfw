@@ -33,6 +33,7 @@
 #include "frequencies.h"
 #include "ui/helper.h"
 #include "ui/main.h"
+#include "ui/status.h"
 
 #ifdef ENABLE_FEAT_F4HWN_K5VIEWER
 #include "k5viewer.h"
@@ -1418,6 +1419,27 @@ static uint32_t scanChannelFirstF = 0;
 static uint32_t scanChannelLastF = 0;
 static uint16_t scanChannelCount = 0;
 static bool scanChannelPending = false;
+static SpectrumListProgress listProgress;
+static uint32_t listProgressPaintTick;
+
+const SpectrumListProgress *SPECTRUM_ListProgress(void)
+{
+    return listProgress.label[0] ? &listProgress : NULL;
+}
+
+bool SPECTRUM_ListScanOwnsRadio(void)
+{
+    return isInitialized && scanSource == SCAN_SRC_CHANNELS;
+}
+
+void SPECTRUM_ClearListProgress(void)
+{
+    if (listProgress.label[0])
+    {
+        listProgress.label[0] = '\0';
+        gUpdateDisplay = true;
+    }
+}
 
 // EMA-smoothed RSSI for STILL display only (peak.rssi stays raw for trigger)
 static uint16_t rssiSmoothed = 0;
@@ -2381,8 +2403,8 @@ static void LoadScanChannels()
 
     scanChannelFirst  = RADIO_FindNextChannel(MR_CHANNEL_FIRST, 1, true, list);
     scanChannelLast   = RADIO_FindNextChannel(MR_CHANNEL_LAST, -1, true, list);
-    scanChannelFirstF = SETTINGS_FetchChannelFrequency(scanChannelFirst);
-    scanChannelLastF  = SETTINGS_FetchChannelFrequency(scanChannelLast);
+    scanChannelFirstF = scanChannelCount ? SETTINGS_FetchChannelFrequency(scanChannelFirst) : 0;
+    scanChannelLastF  = scanChannelCount ? SETTINGS_FetchChannelFrequency(scanChannelLast) : 0;
     scanChannel = scanChannelFirst;
     scanChannelPending = false;
 
@@ -2458,6 +2480,18 @@ static void InitScanPosition()
 
     if (scanSource == SCAN_SRC_CHANNELS)
     {
+        static const char *const listLabels[] = {
+            [LIST_MIL] = "MIL", [LIST_CIV] = "CIV", [LIST_CIVMIL] = "C+M", [LIST_SAT] = "SAT",
+        };
+        if (scanList)
+            strcpy(listProgress.label, listLabels[scanList]);
+        else if (gEeprom.SCAN_LIST_DEFAULT > MR_CHANNELS_LIST)
+            strcpy(listProgress.label, "ALL");
+        else
+            snprintf(listProgress.label, sizeof(listProgress.label), "SL%u", (unsigned)gEeprom.SCAN_LIST_DEFAULT);
+        listProgress.total = scanChannelCount;
+        listProgress.visited = listProgress.measured = 0;
+        listProgress.speed = scanSpeed + 1;
         scanInfo.scanStep = GetScanStep();
         scanInfo.measurementsCount = scanChannelCount;
         if (scanList)
@@ -2467,7 +2501,7 @@ static void InitScanPosition()
         else
             scanChannel = scanChannelFirst;
         scanInfo.i = 0;
-        scanInfo.f = ChanFreq(scanChannel);
+        scanInfo.f = scanChannelCount ? ChanFreq(scanChannel) : gTxVfo->pRX->Frequency;
         scanForward = true;
         scanReturnPending = scanInfo.measurementsCount > 1;
         return;
@@ -2738,6 +2772,7 @@ static void Measure()
     // channel scan that channel's bin then needed many sweeps to recover and
     // a weaker reply on the same channel, e.g. the aircraft answering the
     // tower, did not open.)
+    const uint16_t previousFloor = scanFloor;
     if (rssi > 0)
     {
         if (scanFloor == 0)
@@ -2761,10 +2796,10 @@ static void Measure()
         uint16_t *bin = &chanFloorSlots[scanChannel % CHAN_FLOOR_SLOTS];
         if (*bin == 0)
         {
-            // never adopt a carrier as noise: a first reading 6 dB over the
-            // sweep's noise is a signal - start from the sweep's noise
+            // Compare with the floor from before this reading. Otherwise
+            // the carrier raises the reference used to decide if it is noise.
             if (!isListening)
-                *bin = (scanFloor && rssi > scanFloor + 12u) ? scanFloor : rssi;
+                *bin = (previousFloor && rssi > previousFloor + 12u) ? previousFloor : rssi;
         }
         else if (isListening)
         {
@@ -3799,6 +3834,12 @@ static void OnKeyDown(uint8_t key) {
     {
         // every scan: 7 cycles NORMAAL > SNEL > SNELLER > SNELST > ULTRA
         scanSpeed = (uint8_t)((scanSpeed + 1u) % ARRAY_SIZE(speedGuard));
+        if (scanSource == SCAN_SRC_CHANNELS)
+        {
+            listProgress.speed = scanSpeed + 1;
+            redrawScreen = true;
+            return;
+        }
         ResetSurveyFloors();               // other speed = other reading scale
         lastSweepMs  = 0;
         newScanStart = true;
@@ -3806,6 +3847,9 @@ static void OnKeyDown(uint8_t key) {
         redrawScreen = true;
         return;
     }
+
+    if (scanSource == SCAN_SRC_CHANNELS && (key == KEY_4 || key == KEY_5 || key == KEY_PTT))
+        return;
 
     switch (key)
     {
@@ -3916,6 +3960,8 @@ static void OnKeyDown(uint8_t key) {
             menuState = 0;
             break;
         }
+        if (scanSource == SCAN_SRC_CHANNELS)
+            SPECTRUM_ClearListProgress();
         // Persist the spectrum settings and the minimum-dBm values (the
         // shared Close Call record).
         SpecSaveNow();
@@ -4226,6 +4272,14 @@ static bool HandleUserInput()
     else
     {
         kbd.counter = 0;
+    }
+
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        const bool arrows = kbd.current == KEY_UP || kbd.current == KEY_DOWN;
+        if ((kbd.counter == 1 || (kbd.counter == 16 && arrows)) && !OnKeyDownCommon(kbd.current))
+            OnKeyDown(kbd.current);
+        return true;
     }
 
     // Spectrum MENU key handling:
@@ -4617,7 +4671,7 @@ static uint32_t strikeF[CH_STRIKES];
 static uint8_t  strikeN[CH_STRIKES];
 static uint32_t hotF[HOT_N], hotT[HOT_N];
 static uint16_t hotCh[HOT_N];
-static uint8_t  hotOwner = 0xFF, hotNext = 0, hotGap = 0;
+static uint8_t  hotOwner = 0xFF, hotMemoryList = 0, hotNext = 0, hotGap = 0;
 static uint16_t hotOwnerN = 0;
 
 static bool StruckOut(uint32_t f)
@@ -4656,10 +4710,12 @@ static void DecayStrikes(void)
 
 static void HotOwnerCheck(void)
 {
-    if (hotOwner != scanList || hotOwnerN != scanChannelCount)
+    const uint8_t memoryList = scanList ? 0 : gEeprom.SCAN_LIST_DEFAULT;
+    if (hotOwner != scanList || hotMemoryList != memoryList || hotOwnerN != scanChannelCount)
     {
         memset(hotF, 0, sizeof(hotF));
         hotOwner  = scanList;
+        hotMemoryList = memoryList;
         hotOwnerN = scanChannelCount;
     }
 }
@@ -4794,9 +4850,20 @@ static void UpdateScan()
 {
     if (scanSource == SCAN_SRC_CHANNELS)
     {
+        if (scanChannelCount == 0)
+            return;
         if (HotCheck())
             return;
-        if (Scan() && ChannelTryOpen(scanInfo.f, scanInfo.rssi, scanChannel))
+        const bool measured = Scan();
+        // Each channel is counted on the outward leg. The return leg rechecks
+        // channels already visited in this sweep.
+        if (scanForward)
+        {
+            ++listProgress.visited;
+            if (measured)
+                ++listProgress.measured;
+        }
+        if (measured && ChannelTryOpen(scanInfo.f, scanInfo.rssi, scanChannel))
             return;
     }
     else
@@ -5259,7 +5326,7 @@ static void Tick()
     }
 
 #ifdef ENABLE_SCAN_RANGES
-    if (gNextTimeslice_500ms)
+    if (scanSource != SCAN_SRC_CHANNELS && gNextTimeslice_500ms)
     {
         gNextTimeslice_500ms = false;
 
@@ -5274,9 +5341,11 @@ static void Tick()
     }
 #endif
 
-    if (!preventKeypress)
+    if (!preventKeypress || scanSource == SCAN_SRC_CHANNELS)
     {
         HandleUserInput();
+        if (!isInitialized)
+            return;
     }
     if (newScanStart)
     {
@@ -5296,7 +5365,7 @@ static void Tick()
                 UpdateScan();
                 // stop the burst on anything that needs the outer loop:
                 // a lock (listen), a finished sweep (re-init), a mode change
-                if (isListening || newScanStart || currentState != SPECTRUM)
+                if (!isInitialized || isListening || newScanStart || currentState != SPECTRUM)
                     break;
             }
         }
@@ -5305,6 +5374,28 @@ static void Tick()
             UpdateStill();
         }
     }
+    if (!isInitialized)
+        return;
+
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        if (gNextTimeslice_500ms)
+        {
+            gNextTimeslice_500ms = false;
+            BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[gBatteryCheckCounter++ % 4], &gBatteryCurrent);
+            BATTERY_GetReadings(false);
+            UI_DisplayStatus();
+        }
+        const uint32_t now = gGlobalSysTickCounter;
+        if (redrawScreen || now - listProgressPaintTick >= 15u)
+        {
+            UI_MAIN_RefreshScanProgress();
+            listProgressPaintTick = now;
+            redrawScreen = false;
+        }
+        return;
+    }
+
     if (redrawStatus || ++statuslineUpdateTimer > 4096)
     {
         RenderStatus();
@@ -5380,8 +5471,8 @@ void APP_RunSpectrum()
     if (scanSource == SCAN_SRC_CHANNELS)
     {
         LoadScanChannels();
-        if (scanChannelCount == 0)
-            scanSource = SCAN_SRC_RANGE;   // nothing to scan — fall back
+        SetState(SPECTRUM);
+        kbd = (KeyboardState){KEY_INVALID, KEY_INVALID, 0};
     }
     activePreset = requestedPreset;
     requestedPreset = 0;
@@ -5498,6 +5589,13 @@ void APP_RunSpectrum()
     RearmRuntimeState();
 
     isInitialized = true;
+    if (scanSource == SCAN_SRC_CHANNELS)
+    {
+        UI_DisplayStatus();
+        UI_DisplayMain();
+        listProgressPaintTick = gGlobalSysTickCounter;
+        redrawScreen = false;
+    }
 
     while (isInitialized)
     {
