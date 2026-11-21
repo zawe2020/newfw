@@ -15,6 +15,7 @@
     #define VAR_AMNR            2       // 0 OFF, 1 LOW, 2 MID, 3 HIGH
     #define VAR_AM_TARGET       (-89)
     #define VAR_AOD_LEVEL       7       // always-on display: level 7 = 41 %
+    #define VAR_AM_AF_BASE      6       // AM audio lift (dB) over the volume
 #else
     #define RADIO_NAME          "UV-K1 RADIO"
     #define VAR_AM_MODE         1
@@ -22,6 +23,7 @@
     #define VAR_AMNR            2
     #define VAR_AM_TARGET       (-89)
     #define VAR_AOD_LEVEL       7
+    #define VAR_AM_AF_BASE      6
 #endif
 
 #endif

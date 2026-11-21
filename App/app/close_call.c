@@ -79,6 +79,43 @@ static void CC_SetFrequencyScanGate(uint8_t gate)
 // field77 threshold byte is retired: the capture threshold is now the shared
 // KA52M DynSQL value persisted with the spectrum parameters).
 
+
+// ---- Keys during the waits ---------------------------------------------
+// The loop below reads the keys once per pass, and a pass can wait a long
+// time (the counter capture up to ~2 s on AIR, the verify / peak search
+// reads): a short EXIT / MENU press between two passes was simply missed
+// ("press several times"). Every wait now looks at the keys every 2 ms and
+// latches a fresh press; the loop handles it first, and the counter wait
+// breaks off at once.
+static KEY_Code_t ccKeySeen    = KEY_INVALID;   // last raw key the latch saw
+static KEY_Code_t ccKeyPending = KEY_INVALID;   // latched press for the loop
+
+static void CC_KeyLatch(void)
+{
+    const KEY_Code_t k = KEYBOARD_GetKey();
+    if (k != ccKeySeen) {
+        ccKeySeen = k;
+        if (k != KEY_INVALID && ccKeyPending == KEY_INVALID)
+            ccKeyPending = k;
+    }
+}
+
+static void CC_WaitUs(uint32_t us)
+{
+    while (us > 2000u) {
+        SYSTICK_DelayUs(2000);
+        us -= 2000u;
+        CC_KeyLatch();
+    }
+    SYSTICK_DelayUs(us);
+    CC_KeyLatch();
+}
+
+static void CC_WaitMs(uint32_t ms)
+{
+    CC_WaitUs(ms * 1000u);
+}
+
 // ============================================================
 // Configuration
 // ============================================================
@@ -858,7 +895,7 @@ static void CC_OpenAudio(bool on)
         // GPIO; without it a verified lock produced no signal/audio.
         BK4819_ToggleGpioOut(BK4819_GPIO0_PIN28_RX_ENABLE, true);
         BK4819_RX_TurnOn();
-        SYSTEM_DelayMs(20);
+        CC_WaitMs(20);
         // Restore the normal chip AGC (CC_ArmScan forced max/manual gain for the
         // counter). Do this explicitly rather than via RADIO_SetupAGC, whose
         // internal cache may already believe AGC is enabled. In AM the software
@@ -962,7 +999,7 @@ static void CC_RestartCounter(void)
                         // (was 0.8 s with 3 s per path)
     CC_SetFrequencyScanGate(gateIndex);
 
-    SYSTEM_DelayMs(10);
+    CC_WaitMs(10);
 
     // Snapshot whatever is latched in REG_0D/0E right now: this is the value
     // that would be re-reported as "Finished" while the counter integrates its
@@ -1094,9 +1131,9 @@ static uint16_t CC_ProbeRssi(uint32_t f)
         BK4819_SetFilterBandwidth(BK4819_FILTER_BW_WIDE, true);
     }
 
-    SYSTICK_DelayUs(air ? 20000 : 12000);
+    CC_WaitUs(air ? 20000 : 12000);
     uint16_t rssi = BK4819_GetRSSI();
-    SYSTICK_DelayUs(2000);
+    CC_WaitUs(2000);
     { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > rssi) rssi = r2; }
 
     // Noise floor: sample OFF the candidate (+-100 kHz, keep the quieter one)
@@ -1105,14 +1142,14 @@ static uint16_t CC_ProbeRssi(uint32_t f)
     // every weaker station afterwards failed the gate.
     {
         CC_Retune(f + 10000u);
-        SYSTICK_DelayUs(6000);
+        CC_WaitUs(6000);
         uint16_t n = BK4819_GetRSSI();
         CC_Retune(f - 10000u);
-        SYSTICK_DelayUs(6000);
+        CC_WaitUs(6000);
         const uint16_t n2 = BK4819_GetRSSI();
         if (n2 < n) n = n2;
         CC_Retune(f);
-        SYSTICK_DelayUs(6000);
+        CC_WaitUs(6000);
         if (n < rssi) {
             if (air) CC_AirFloorFeed(n); else CC_FmFloorFeed(n);
         }
@@ -1161,9 +1198,9 @@ static bool CC_Verify(uint32_t *pf, uint16_t preRssi)
             BK4819_SetFilterBandwidth(BK4819_FILTER_BW_WIDE, true);
         }
 
-        SYSTICK_DelayUs(air ? 20000 : 12000);
+        CC_WaitUs(air ? 20000 : 12000);
         rssi = BK4819_GetRSSI();
-        SYSTICK_DelayUs(2000);
+        CC_WaitUs(2000);
         { const uint16_t r2 = BK4819_GetRSSI(); if (r2 > rssi) rssi = r2; }
     }
 
@@ -1393,7 +1430,7 @@ static bool CC_AirSweepTick(void)
                         return true;
                     }
                     CC_Retune(f);
-                    SYSTICK_DelayUs(5000);
+                    CC_WaitUs(5000);
                 }
                 if (CC_Verify(&f, probe)) {
                     CC_FailRemove(CC_FailFind(f));
@@ -1415,7 +1452,7 @@ static bool CC_AirSweepTick(void)
         if (ccAirSweepNext > hi) ccAirSweepNext = lo;      // wrap around
         if (CC_IsBlocked(fNow)) continue;                  // (data link, spurs ...)
         CC_Retune(fNow);
-        SYSTICK_DelayUs(CC_AIR_SWEEP_SETTLE_US);
+        CC_WaitUs(CC_AIR_SWEEP_SETTLE_US);
         const uint16_t r = BK4819_GetRSSI();
         CC_AirFloorFeed(r);
         if (ccAirFloor > 0 && r >= CC_GateRssi(true) &&
@@ -1466,10 +1503,10 @@ static bool     ccSpecValid = false; // a sweep is available for the lock view
 static uint16_t CC_SpecMeasure(uint32_t f, uint32_t settleUs, uint8_t n)
 {
     CC_Retune(f);
-    SYSTICK_DelayUs(settleUs);
+    CC_WaitUs(settleUs);
     uint32_t sum = 0;
     for (uint8_t i = 0; i < n; i++) {
-        if (i) SYSTICK_DelayUs(2000);
+        if (i) CC_WaitUs(2000);
         sum += BK4819_GetRSSI();
     }
     return (uint16_t)(sum / n);
@@ -1561,14 +1598,14 @@ static uint32_t CC_PeakSearch(uint32_t f, uint16_t *pRssi)
         ccHintMsg = ccPeakHint;
         ccHintMs  = 1500;
         CC_Retune(bestF);
-        SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
+        CC_WaitUs(CC_PEAK_SETTLE_US);
         *pRssi = bestR;
         ccSpecMarkF = bestF;
         return bestF;
     }
     ccSpecMarkF = f;
     CC_Retune(f);
-    SYSTICK_DelayUs(CC_PEAK_SETTLE_US);
+    CC_WaitUs(CC_PEAK_SETTLE_US);
     return f;
 }
 
@@ -1589,8 +1626,10 @@ static bool CC_PeekStronger(uint32_t curF, uint16_t curR, uint32_t *pF, uint16_t
     uint32_t res = 0;
     bool got = false;
     while (waitMs >= 20u) {
-        SYSTEM_DelayMs(20);
+        CC_WaitMs(20);
         waitMs -= 20u;
+        if (ccKeyPending != KEY_INVALID)
+            break;                      // a key: handle it now
         if (ccArmSettleMs >= 20u) { ccArmSettleMs -= 20u; continue; }
         ccArmSettleMs = 0;
         if (BK4819_GetFrequencyScanResult(&res)) {
@@ -2611,8 +2650,22 @@ void APP_RunCloseCall(void)
     KEY_Code_t lastKey = KEYBOARD_GetKey();
     uint16_t   holdCounter = 0;
 
+    ccKeyPending = KEY_INVALID;
+    ccKeySeen    = lastKey;
     while (ccRunning) {
         KEY_Code_t Key = KEYBOARD_GetKey();
+
+        // a press latched during the last pass's waits: handle it first
+        if (ccKeyPending != KEY_INVALID) {
+            const KEY_Code_t p = ccKeyPending;
+            ccKeyPending = KEY_INVALID;
+            if (p != lastKey) {
+                lastKey = p;
+                holdCounter = 0;
+                if (!CC_HandleKey(p, true, false)) break;
+            }
+        }
+        ccKeySeen = Key;
 
         if (Key == KEY_INVALID) {
             // Release: reset the edge detector so the next press is a new event.
@@ -2736,7 +2789,7 @@ void APP_RunCloseCall(void)
                 displayTimer = 0;
                 CC_RenderLog();
             }
-            SYSTEM_DelayMs(20);
+            CC_WaitMs(20);
             continue;
         }
 
@@ -2747,7 +2800,7 @@ void APP_RunCloseCall(void)
                 displayTimer = 0;
                 CC_RenderMenu();
             }
-            SYSTEM_DelayMs(20);
+            CC_WaitMs(20);
             continue;
         }
 
@@ -3054,7 +3107,7 @@ void APP_RunCloseCall(void)
             }
         }
 
-        SYSTEM_DelayMs(20);
+        CC_WaitMs(20);
     }
 
     BK4819_SetFrequencyScan(false);

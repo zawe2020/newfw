@@ -60,7 +60,8 @@ is not in the firmware: every radio keeps and uses its own.
   it, on every call. Reset default ~40 % (level 7).
 - **Close Call** listens on its own screen, exactly as V0.0.101, without the
   spectrum view (the +-0.5 MHz peak search per capture runs in the
-  background) (no hand-off
+  background); keys are read every 2 ms during its waits (EXIT /
+  MENU act at once) (no hand-off
   to the main screen; minimum dBm on UP/DOWN); on its screen the AM servo,
   AM noise gate, chip squelch delays (5 / 3) and audio filters (expander
   1:2, RxNR) run as in V0.0.101, the main screen and the list scanner use
@@ -82,9 +83,11 @@ is not in the firmware: every radio keeps and uses its own.
   speech), cuts at once, raises ~30 dB/s; target menu AMTarg (-100..-70 dBm,
   default -89, the average carrier level: the 80 ms peak is held 5 dB over
   it, 4 dB deadband). Menu AmNR (AM noise reduction): OFF / LOW (RX
-  expander 1:2, default) / MID (expander 1:3 + 300 Hz high-pass + 3 kHz
-  low-pass) / HIGH (expander 1:4 + both filters + de-emphasis); RxNR is
-  FM-only now. AM opens
+  expander 1:2, noise point 56) / MID (default: expander 1:3, noise point
+  64, 300 Hz high-pass + 3 kHz low-pass) / HIGH (expander 1:4, noise point
+  72, both filters + de-emphasis); RxNR is FM-only now. AM plays with a
+  fixed +6 dB audio lift over the volume (FM none); the leveller AmBst adds
+  up to 20 dB for far carriers (the chip has ~16 dB of room in all). AM opens
   with a shorter chip squelch delay (first syllable).
 - **Airband AM from the ebc81 airband build**
   ([ebc81/uv-k5-firmware-custom-airband](https://github.com/ebc81/uv-k5-firmware-custom-airband)):

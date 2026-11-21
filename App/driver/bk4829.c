@@ -1278,6 +1278,13 @@ void BK4819_SetRxAudioMute(bool mute) {
 // user's volume - AF Rx Gain-2 first (0.5 dB/step, up to 63), then the DAC
 // gain (~2 dB/step, up to 15).
 static uint8_t rxAfBoost = 0;
+static uint8_t rxAfBase  = 0;       // AM: a fixed lift (RADIO_SetModulation)
+
+void BK4819_SetRxAfBase(uint8_t dB) {
+    if (dB == rxAfBase) return;
+    rxAfBase = dB;
+    BK4819_SetRxAudioGain();
+}
 
 void BK4819_SetRxAfBoost(uint8_t dB) {
     if (dB == rxAfBoost) return;
@@ -1292,7 +1299,7 @@ void BK4819_ForgetRxAfBoost(void) {
 void BK4819_SetRxAudioGain(void) {
     uint16_t g2  = gEeprom.VOLUME_GAIN;
     uint16_t dac = gEeprom.DAC_GAIN;
-    uint16_t b2  = (uint16_t)rxAfBoost * 2u;      // in 0.5 dB
+    uint16_t b2  = (uint16_t)(rxAfBoost + rxAfBase) * 2u;      // in 0.5 dB
     const uint16_t room = (g2 < 63u) ? (uint16_t)(63u - g2) : 0u;
     const uint16_t add  = (b2 < room) ? b2 : room;
     g2 += add;

@@ -50,9 +50,14 @@ static uint8_t        lsSpeed       = 1;
 #define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
 #define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
 #define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
-#define LS_SKIP_N       8
+#define LS_SKIP_N       12
 #define LS_SKIP_SHORT   1000u   // 10 s: tuned but the squelch stayed shut
 #define LS_SKIP_LONG    3000u   // 30 s: UP/DOWN skip while listening
+#define LS_SKIP_HOT     200u    // 2 s: a busy channel's tune that did not open
+#define LS_SKIP_VERIFY  50u     // 0.5 s: a candidate that failed the second look
+// (Both keep one channel - typically a busy one with a carrier under the
+// squelch - from stalling the sweep every few steps: the scan "stuttered
+// now and then".)
 #define LS_HOT_N        6       // busy channels remembered ...
 #define LS_HOT_EVERY    4       // ... re-measured between every 4 sweep steps ...
 #define LS_HOT_KEEP     30000u  // ... for 5 min after they were last heard
@@ -131,11 +136,16 @@ static bool Skipped(uint32_t f)
 
 static void Skip(uint32_t f, uint32_t ticks)
 {
-    uint8_t k = skipNext;
+    // the same frequency's entry, else a free / expired one, else round robin
+    uint8_t k = 0xFF;
     for (uint8_t i = 0; i < LS_SKIP_N; i++)
         if (skipF[i] && AbsD(skipF[i], f) <= 100u) { k = i; break; }
-    if (k == skipNext)
+    for (uint8_t i = 0; k == 0xFF && i < LS_SKIP_N; i++)
+        if (skipF[i] == 0 || (int32_t)(skipUntil[i] - gGlobalSysTickCounter) <= 0) k = i;
+    if (k == 0xFF) {
+        k = skipNext;
         skipNext = (uint8_t)((skipNext + 1u) % LS_SKIP_N);
+    }
     skipF[k]     = f;
     skipUntil[k] = gGlobalSysTickCounter + ticks;
 }
@@ -309,9 +319,12 @@ static bool HotCheck(void)
         }
         if (Skipped(hotF[k]))
             continue;
-        if (Measure(hotF[k]) + LS_CAND_MARGIN >= OpenRssi(hotF[k]) && Verify(hotF[k])) {
-            Found(hotF[k], 0);
-            return true;
+        if (Measure(hotF[k]) + LS_CAND_MARGIN >= OpenRssi(hotF[k])) {
+            if (Verify(hotF[k])) {
+                Found(hotF[k], 0);
+                return true;
+            }
+            Skip(hotF[k], LS_SKIP_VERIFY);
         }
         return false;
     }
@@ -336,9 +349,12 @@ static void SweepTick(void)
         }
         if (f && !SPECTRUM_IsPermanentlyBlocked(f) && !Skipped(f)) {
             const uint16_t r = Measure(f);
-            if (r + LS_CAND_MARGIN >= OpenRssi(f) && Verify(f)) {
-                Found(f, name);
-                return;
+            if (r + LS_CAND_MARGIN >= OpenRssi(f)) {
+                if (Verify(f)) {
+                    Found(f, name);
+                    return;
+                }
+                Skip(f, LS_SKIP_VERIFY);
             }
         }
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
@@ -400,8 +416,7 @@ void LISTSCAN_Tick10ms(void)
         } else if (++lsTimer >= LS_WAIT_TICKS) {
             // carrier but no squelch: not for 10 s - unless it is a busy
             // channel, which is opened every time it shows up
-            if (!IsHot(lsF))
-                Skip(lsF, LS_SKIP_SHORT);
+            Skip(lsF, IsHot(lsF) ? LS_SKIP_HOT : LS_SKIP_SHORT);
             lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
             EnterSweep();
         }

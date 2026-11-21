@@ -1,6 +1,7 @@
 /* Copyright 2025
  */
 
+#include "variant.h"
 #include "driver/bk4819-regs.h"
 #include <string.h>
 
@@ -801,13 +802,12 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
     if (gRxVfo != NULL) {
         const unsigned int comp =
             (modulation == MODULATION_FM && gRxVfo->Compander >= 2) ? gRxVfo->Compander :
-            (modulation == MODULATION_AM && (gSetting_am_exp || gCloseCallActive)) ? 2 : 0;   // menu AmNR
+            (modulation == MODULATION_AM && gSetting_am_exp) ? 2 : 0;   // menu AmNR
         BK4819_SetCompander(comp);
     }
 
     const uint8_t nr = gSetting_rx_nr;
-    // Close Call: as V0.0.101 (expander 1:2 on AM, RxNR on AM too)
-    if (nr == 0 || (modulation == MODULATION_AM && !gCloseCallActive))
+    if (nr == 0 || modulation == MODULATION_AM)
         goto am_nr;                     // AM: menu AmNR below
 
     uint16_t r2b = BK4819_ReadRegister(0x2B);
@@ -824,16 +824,19 @@ void RADIO_ApplyRxAudioFilters(ModulationMode_t modulation)
 
 am_nr:
     // AM noise reduction (menu AmNR) - airband speech is ~300-2700 Hz, the
-    // hiss of a far carrier is mostly above it, rumble below it:
-    //   LOW  : RX expander 1:2 (the hiss between the words down)  [default]
-    //   MID  : expander 1:3 + 300 Hz high-pass + 3 kHz low-pass
-    //   HIGH : expander 1:4 + both filters + de-emphasis (treble cut: least
-    //          hiss, somewhat duller voice)
-    if (modulation == MODULATION_AM && gSetting_am_exp && !gCloseCallActive) {
+    // hiss of a far carrier is mostly above it, rumble below it. The RX
+    // expander pushes everything under its noise point down: the hiss
+    // between (and under) the words, not the voice.
+    //   LOW  : expander 1:2, noise point 56 (the stock compander)
+    //   MID  : expander 1:3, noise point 64, 300 Hz high-pass + 3 kHz
+    //          low-pass                                         [default]
+    //   HIGH : expander 1:4, noise point 72, both filters + de-emphasis
+    //          (treble cut: least hiss, somewhat duller voice)
+    if (modulation == MODULATION_AM && gSetting_am_exp) {
+        static const uint8_t np[4] = {56, 56, 64, 72};
         const uint8_t lvl = gSetting_am_exp;            // 1..3
-        const uint16_t r28 = BK4819_ReadRegister(BK4819_REG_28);
         BK4819_WriteRegister(BK4819_REG_28,
-            (uint16_t)((r28 & ~(3u << 14)) | ((uint16_t)lvl << 14)));   // 1:2 / 1:3 / 1:4
+            (uint16_t)(((uint16_t)lvl << 14) | (86u << 7) | np[lvl & 3u]));
         if (lvl >= 2) {
             uint16_t r2b = BK4819_ReadRegister(0x2B);
             r2b &= (uint16_t)~((1u << 10) | (1u << 9));   // HPF 300 Hz + LPF 3 kHz ON
@@ -951,6 +954,9 @@ void RADIO_SetModulation(ModulationMode_t modulation)
     }
 
     RADIO_ApplyRxAudioFilters(modulation);
+    // AM plays a few dB under FM at the same volume: a fixed lift on AM
+    // (the leveller AmBst adds to it for far carriers); FM: the volume only.
+    BK4819_SetRxAfBase(modulation == MODULATION_AM ? VAR_AM_AF_BASE : 0);
 
 #ifdef ENABLE_AM_FIX
     AM_fix_enable(modulation == MODULATION_AM);

@@ -120,6 +120,7 @@ void     BK4819_ExitSubAu(void);
 void     BK4819_Conditional_RX_TurnOn_and_GPIO6_Enable(void);
 void     BK4819_SetSquelchDelays(uint8_t open, uint8_t close);
 void     BK4819_SetRxAfBoost(uint8_t dB);
+void     BK4819_SetRxAfBase(uint8_t dB);
 void     BK4819_ForgetRxAfBoost(void);
 void     BK4819_EnableTXLink(void);
 void     BK4819_GenTail(uint8_t Tail);

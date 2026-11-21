@@ -101,7 +101,7 @@ static int16_t AM_gate_abs_open(void)
 // softer than a near one. While a carrier is heard, the AF gain is raised by
 // the dB the carrier sits under the AMTarg level (the 80 ms peak minus the
 // 5 dB voice peak), up to 16 dB, 1 dB per 50 ms; held through the silences.
-#define AM_AF_BOOST_MAX 16
+#define AM_AF_BOOST_MAX 20
 static uint8_t afBoost = 0, afTick = 0;
 
 static uint8_t  gain_table_index       = 0;
