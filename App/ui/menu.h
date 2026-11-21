@@ -92,6 +92,7 @@ enum
     MENU_RXHPF,
     MENU_RXNR,
     MENU_FMAFC,
+    MENU_SET_AUD_AM,
     MENU_CALRST
 };
 

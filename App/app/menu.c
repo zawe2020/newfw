@@ -284,13 +284,10 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
             *pMax = gSubMenu_SIDEFUNCTIONS_size-1;
             break;
         case MENU_SET_AUD:
-            //*pMin = 0;
-            if(gTxVfo->Modulation == MODULATION_AM)
-                *pMax = ARRAY_SIZE(gSubMenu_SET_AUD_AM) - 1;
-            else if (gTxVfo->Modulation == MODULATION_USB)
-                *pMax = 0;
-            else
-                *pMax = ARRAY_SIZE(gSubMenu_SET_AUD_FM) - 1;
+            *pMax = ARRAY_SIZE(gSubMenu_SET_AUD_FM) - 1;
+            break;
+        case MENU_SET_AUD_AM:
+            *pMax = ARRAY_SIZE(gSubMenu_SET_AUD_AM) - 1;
             break;
         case MENU_RXNR:
             *pMax = ARRAY_SIZE(gSubMenu_RX_NR) - 1;
@@ -437,11 +434,11 @@ void MENU_AcceptSetting(void)
                 BK4819_DisableScramble();
             return;
         case MENU_SET_AUD:
-            if(gTxVfo->Modulation == MODULATION_AM)
-                gSetting_set_audio_am = gSubMenuSelection;
-            else if (gTxVfo->Modulation == MODULATION_FM)
-                gSetting_set_audio_fm = gSubMenuSelection;
-
+            gSetting_set_audio_fm = gSubMenuSelection;
+            RADIO_SetModulation(gTxVfo->Modulation);
+            break;
+        case MENU_SET_AUD_AM:
+            gSetting_set_audio_am = gSubMenuSelection;
             RADIO_SetModulation(gTxVfo->Modulation);
             break;
         case MENU_RXNR:
@@ -829,12 +826,10 @@ void MENU_ShowCurrentSetting(void)
             gSubMenuSelection = gSetting_F_LOCK;
             break;
         case MENU_SET_AUD:
-            if(gTxVfo->Modulation == MODULATION_AM)
-                gSubMenuSelection = gSetting_set_audio_am;
-            else if (gTxVfo->Modulation == MODULATION_USB)
-                gSubMenuSelection = 0;
-            else
-                gSubMenuSelection = gSetting_set_audio_fm;
+            gSubMenuSelection = gSetting_set_audio_fm;
+            break;
+        case MENU_SET_AUD_AM:
+            gSubMenuSelection = gSetting_set_audio_am;
             break;
         case MENU_RXNR:
             gSubMenuSelection = gSetting_rx_nr;

@@ -88,7 +88,8 @@ const t_menu_item MenuList[] =
     {"MicBar",      MENU_SET_MET       },
     #ifdef ENABLE_FEAT_F4HWN_RX_TX_TIMER
     {"SetTmr",      MENU_SET_TMR       },
-    {"SetRxA",      MENU_SET_AUD       },
+    {"RxAFM",       MENU_SET_AUD       },
+    {"RxAAM",       MENU_SET_AUD_AM    },
     #endif
 #endif
     // hidden menu items (PTT + upper side button at power-on)
@@ -759,16 +760,13 @@ void UI_DisplayMenu(void)
             strcpy(String, gSubMenu_OFF_ON[gSubMenuSelection]);   
             break;
 
+        // RX sound profiles: one item each for FM and AM (airband), whatever
+        // modulation the VFO is on (the old single SetRxA followed the VFO)
         case MENU_SET_AUD:
-                if(gTxVfo->Modulation == MODULATION_AM) {
-                    strcpy(String, gSubMenu_SET_AUD_AM[gSubMenuSelection]);
-                }
-                else if (gTxVfo->Modulation == MODULATION_USB) {
-                    strcpy(String, "USB");
-                }
-                else {
-                    strcpy(String, gSubMenu_SET_AUD_FM[gSubMenuSelection]);
-                }
+                strcpy(String, gSubMenu_SET_AUD_FM[gSubMenuSelection]);
+                break;
+        case MENU_SET_AUD_AM:
+                strcpy(String, gSubMenu_SET_AUD_AM[gSubMenuSelection]);
                 break;
 
         #ifdef ENABLE_FEAT_F4HWN_NARROWER
