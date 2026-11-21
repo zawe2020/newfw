@@ -2076,10 +2076,11 @@ uint16_t GetRssi()
 // at the end of a sweep no longer opens the audio with no carrier present.
 static bool ConfirmPeakOpen(uint16_t openLevel)
 {
-    // Channel scans (lists, memories): the frequency is a known channel and
-    // every ms spent here is a ms nobody else is listened to: 3 x 10 ms.
+    // Channel scans (lists, memories): known channels, 3 dB tolerance.
+    // (10 ms between reads was tried in V0.0.108: too short after a retune,
+    // real carriers failed the confirm.)
     const bool chan = scanSource == SCAN_SRC_CHANNELS;
-    const uint8_t dly = chan ? 10 : 20;
+    const uint8_t dly = 20;
     SetF(peak.f);
     SYSTEM_DelayMs(dly);
     uint16_t rssi2 = GetRssi();
@@ -2747,8 +2748,9 @@ static void Measure()
             if (rssi < scanFloor)
                 scanFloor = rssi;
         }
-        else
+        else if (rssi <= scanFloor + 12u)
             scanFloor = (uint16_t)((scanFloor * 7u + rssi) / 8u);
+        // (a reading 6 dB over the floor is a signal, not noise: ignored)
     }
 
     // Channel sweep: keep a per-position noise bin (adopt on first visit,
@@ -2771,8 +2773,17 @@ static void Measure()
             if (rssi < *bin)
                 *bin = rssi;
         }
-        else
+        // Not listening: follow the noise down quickly and up slowly; a
+        // reading 6 dB over the bin is a carrier (e.g. a busy ATC channel
+        // that failed a confirm) and may lift it by at most 0.5 dB per
+        // visit - the 1/8 IIR used to take the carrier in as "noise" within
+        // seconds, the gate then sat above it and the channel went deaf.
+        else if (rssi < *bin)
+            *bin = (uint16_t)((*bin * 3u + rssi) / 4u);
+        else if (rssi <= *bin + 12u)
             *bin = (uint16_t)((*bin * 7u + rssi) / 8u);
+        else
+            (*bin)++;
     }
 }
 
@@ -5341,6 +5352,15 @@ void APP_RunSpectrum()
     // with the main-screen AM gate open, or AM listening here would be silent.
     AM_fix_mute_audio(false);
 #endif
+
+    // Never sweep a sleeping receiver: battery save leaves the BK4829 in
+    // its sleep state (REG_37 0x1D00, RX enable off) until something wakes
+    // it, and BackupRegisters() below would even keep that state.
+    if (gRxIdleMode)
+    {
+        BK4819_Conditional_RX_TurnOn_and_GPIO6_Enable();
+        gRxIdleMode = false;
+    }
 
     // TX here coz it always? set to active VFO
     vfo = gEeprom.TX_VFO;

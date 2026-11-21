@@ -11,6 +11,7 @@
 #ifdef ENABLE_AM_FIX
     #include "driver/am_fix.h"
 #endif
+#include "driver/bk4819.h"
 #include "frequencies.h"
 #include "functions.h"
 #include "misc.h"
@@ -130,6 +131,16 @@ void SCANHAND_Tick500ms(void)
     const uint8_t src = hSource;
     hSource = SCANHAND_SRC_NONE;    // the scan re-arms it on its next hand-off
     hQuiet  = 0;
+    // The quiet main screen may have entered battery save: the BK4829 then
+    // sits in its sleep state (REG_37 = 0x1D00, RX enable off). Nobody
+    // pressed a key to wake it, and the scans take the chip as they find
+    // it: they swept a half-asleep receiver (no graph, nothing heard).
+    if (gCurrentFunction == FUNCTION_POWER_SAVE)
+        FUNCTION_Select(FUNCTION_FOREGROUND);
+    if (gRxIdleMode) {
+        BK4819_Conditional_RX_TurnOn_and_GPIO6_Enable();
+        gRxIdleMode = false;
+    }
     if (src != SCANHAND_SRC_CC)
         SPECTRUM_KeepFloorsOnce();      // seconds later: the floors still hold
     switch (src) {
