@@ -94,6 +94,7 @@ enum
     MENU_FMAFC,
     MENU_SET_AUD_AM,
     MENU_AM_MODE,
+    MENU_SCAN_MAIN,
     MENU_CALRST
 };
 

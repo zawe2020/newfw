@@ -296,6 +296,9 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
         case MENU_AM_MODE:
             *pMax = 2;
             break;
+        case MENU_SCAN_MAIN:
+            *pMax = 1;
+            break;
         case MENU_FMAFC:
             //*pMin = 0;
             *pMax = ARRAY_SIZE(gSubMenu_OFF_ON) - 1;
@@ -451,6 +454,9 @@ void MENU_AcceptSetting(void)
         case MENU_RXHPF:
             gSetting_rx_hpf = gSubMenuSelection;
             RADIO_SetModulation(gTxVfo->Modulation);
+            break;
+        case MENU_SCAN_MAIN:
+            gSetting_scan_main = gSubMenuSelection;
             break;
         case MENU_AM_MODE:
             gSetting_am_mode = gSubMenuSelection;
@@ -843,6 +849,9 @@ void MENU_ShowCurrentSetting(void)
             break;
         case MENU_RXHPF:
             gSubMenuSelection = gSetting_rx_hpf;
+            break;
+        case MENU_SCAN_MAIN:
+            gSubMenuSelection = gSetting_scan_main;
             break;
         case MENU_AM_MODE:
             gSubMenuSelection = gSetting_am_mode;

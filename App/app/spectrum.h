@@ -197,6 +197,7 @@ void APP_RunMilListSpectrum(void);
 void APP_RunCivListSpectrum(void);
 void APP_RunSatListSpectrum(void);
 void APP_RunCivMilListSpectrum(void);
+const char *SPECTRUM_KnownName(uint32_t f);
 void SPECTRUM_SetScanSource(uint8_t source);
 void ClearSettings(void);
 

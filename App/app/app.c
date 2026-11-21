@@ -26,6 +26,7 @@
     #include "app/fm.h"
 #endif
 #include "app/generic.h"
+#include "app/scanhand.h"
 #include "app/close_call.h"
 #include "app/main.h"
 #include "app/menu.h"
@@ -917,6 +918,7 @@ void cancelUserInputModes(void)
 void APP_TimeSlice500ms(void)
 {
     gNextTimeslice_500ms = false;
+    SCANHAND_Tick500ms();           // scan-to-main: resume after the quiet time
     bool exit_menu = false;
 
     if (gScreenLightBannerTicks > 0) {
@@ -1085,6 +1087,9 @@ static void ProcessKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
 
     if (gCurrentFunction == FUNCTION_POWER_SAVE)
         FUNCTION_Select(FUNCTION_FOREGROUND);
+
+    if (bKeyPressed)
+        SCANHAND_UserKey();         // the user takes over: no auto-resume
 
     gBatterySaveCountdown_10ms = battery_save_count_10ms;
 

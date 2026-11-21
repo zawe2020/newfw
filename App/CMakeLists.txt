@@ -131,6 +131,7 @@ enable_feature(ENABLE_AM_FIX
 )
 enable_feature(ENABLE_CLOSE_CALL
     app/close_call.c
+    app/scanhand.c
     app/channel_seed.c
 )
 

@@ -23,6 +23,11 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
     dBm scale uses the calibration of the band being scanned (as the main
     S-meter does), not that of the band the VFO happens to be on;
   - spectrum settings are saved ~1 s after a change.
+- **Scan-to-main** (menu ScnMain, default on): CIV / MIL / CIV+MIL LIST,
+  AIRBAND SCAN, MIL AIR SCAN and Close Call put a signal they find on the
+  main screen (VFO frequency, AM/FM, filter, step; the channel name in the
+  second VFO line) and resume after 3 s without reception; any key stops
+  the auto-resume.
 - **AM**: the main screen uses the software AM gain servo (`ENABLE_AM_FIX`,
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
   servo during airband locks.

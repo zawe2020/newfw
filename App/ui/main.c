@@ -14,6 +14,7 @@
  *     limitations under the License.
  */
 
+#include "app/scanhand.h"
 #include <string.h>
 #include <stdlib.h>  // abs()
 #include "menu.h"
@@ -521,6 +522,32 @@ void UI_DisplayMain(void)
 
         const unsigned int line      = (vfo_num == 0) ? 0 : 4;
         const bool         isMainVFO = (vfo_num == gEeprom.TX_VFO);
+
+        // Scan-to-main: the other VFO's place shows where the signal came
+        // from and its name (while the VFO is still on that frequency).
+        if (!isMainVFO && SCANHAND_Label() != NULL)
+        {
+            const char *src  = SCANHAND_Source();
+            const char *name = SCANHAND_Label();
+            char part[20];
+            if (src != NULL && src != name)
+                UI_PrintStringSmallNormal(src, 0, 0, line);
+            // name in bold over up to two rows, broken at a space
+            size_t len = strlen(name), cut = len;
+            if (len > 18) {
+                cut = 18;
+                while (cut > 8 && name[cut] != ' ') cut--;
+                if (name[cut] != ' ') cut = 18;
+            }
+            snprintf(part, sizeof(part), "%.*s", (int)cut, name);
+            UI_PrintStringSmallBold(part, 0, 0, line + 1);
+            if (cut < len) {
+                const char *rest = name + cut + (name[cut] == ' ' ? 1 : 0);
+                snprintf(part, sizeof(part), "%.18s", rest);
+                UI_PrintStringSmallBold(part, 0, 0, line + 2);
+            }
+            continue;
+        }
         uint8_t           *p_line0   = gFrameBuffer[line + 0];
         uint8_t           *p_line1   = gFrameBuffer[line + 1];
         enum Vfo_txtr_mode mode       = VFO_MODE_NONE;

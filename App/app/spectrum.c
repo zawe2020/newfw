@@ -15,6 +15,7 @@
  */
 #include "app/spectrum.h"
 #include "app/close_call.h"
+#include "app/scanhand.h"
 #include "misc.h"
 #ifdef ENABLE_AM_FIX
 #include "driver/am_fix.h"
@@ -1392,6 +1393,16 @@ static bool CivListActive(void)
 static bool CivMilActive(void)
 {
     return scanList == LIST_CIVMIL;
+}
+
+// Name of a known aviation frequency (CIV or MIL LIST, within 1 kHz), or 0.
+const char *SPECTRUM_KnownName(uint32_t f)
+{
+    for (uint16_t k = 0; k < ARRAY_SIZE(civList); k++)
+        if (AbsDiff(civList[k].f, f) <= 100u) return civList[k].n;
+    for (uint16_t k = 0; k < ARRAY_SIZE(milList); k++)
+        if (AbsDiff(milList[k].f, f) <= 100u) return milList[k].n;
+    return 0;
 }
 static uint32_t scanChannelFirstF = 0;
 static uint32_t scanChannelLastF = 0;
@@ -4521,6 +4532,58 @@ static void ZoomAroundPeak(void)
     }
 }
 
+// Scan-to-main (menu ScnMain): the aviation lists (CIV / MIL / CIV+MIL) and
+// the AIRBAND / MIL AIR scans hand a signal they open on to the main screen
+// - VFO on the frequency with its demodulation, filter and step, the name
+// shown in the second VFO line - and leave; the main screen's receiver
+// (AM servo, chip squelch) plays it, and after a quiet spell the same scan
+// resumes (app/scanhand.c). Returns true when the scan has been left.
+static uint8_t HandoffSource(void)
+{
+    if (!gSetting_scan_main)
+        return SCANHAND_SRC_NONE;
+    if (scanList == LIST_CIV)    return SCANHAND_SRC_CIV;
+    if (scanList == LIST_MIL)    return SCANHAND_SRC_MIL;
+    if (scanList == LIST_CIVMIL) return SCANHAND_SRC_CIVMIL;
+    if (!scanList && activePreset == &presetAirband) return SCANHAND_SRC_AIRBAND;
+    if (!scanList && activePreset == &presetMil)     return SCANHAND_SRC_MILAIR;
+    return SCANHAND_SRC_NONE;
+}
+
+static bool HandoffToMain(void)
+{
+    const uint8_t src = HandoffSource();
+    if (src == SCANHAND_SRC_NONE || peak.f == 0)
+        return false;
+
+    // demodulation as TuneToPeak would pick it
+    scanInfo.f = peak.f;
+    ModulationMode_t mod = scanBaseModulation;
+    if (scanSource == SCAN_SRC_CHANNELS)
+        mod = FetchChannelModulation(scanChannel);
+    if (peak.f >= 10800000u && peak.f <= 13700000u)
+        mod = MODULATION_AM;
+
+    const char *name = 0;
+    if (scanList)
+        for (uint16_t k = 0; k < scanListN; k++)
+            if (AbsDiff(ListAt(k)->f, peak.f) <= 100u)
+            {
+                name = ListAt(k)->n;
+                lastListName = name;
+                break;
+            }
+
+    SpecSaveNow();                     // as on EXIT
+#ifdef ENABLE_FEAT_F4HWN_RESUME_STATE
+    gEeprom.CURRENT_STATE = 0;
+    SETTINGS_WriteCurrentState();
+#endif
+    DeInitSpectrum();
+    SCANHAND_Start(src, peak.f, mod, name);
+    return true;
+}
+
 static void UpdateScan()
 {
     Scan();
@@ -4593,6 +4656,8 @@ static void UpdateScan()
             lastZoomWhy = IsPeakOverOpenLevel() ? 'C' : 'G';   // 'C' -> 'O' below
         if (TryOpenPeak())
         {
+            if (HandoffToMain())
+                return;
             if (zoomed) lastZoomWhy = 'O';
             if (IsSurveyPreset() && statOpens < 999) statOpens++;
             listenHeard   = false;
@@ -4662,6 +4727,8 @@ static void UpdateScan()
     UpdatePeakInfo();
     if (TryOpenPeak())
     {
+        if (HandoffToMain())
+            return;
         ToggleRX(true);
         TuneToPeak();
         return;
