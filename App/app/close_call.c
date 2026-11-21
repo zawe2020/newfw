@@ -557,12 +557,25 @@ void SPECTRUM_LoadParams(void)
     }
 }
 
-// Capture gate for the current context (raw REG_67 units): the Close Call
-// minimum dBm, never closer than 3 dB to the tracked noise floor.
+// Capture gate for the current context (raw REG_67 units): the radio's own
+// squelch level (menu Sql, UP/DOWN here) - its calibration open RSSI for the
+// band in use (VHF / UHF table: airband, marine, PMR, SATCOM ...), as the
+// main screen opens on it - never closer than 3 dB to the tracked noise
+// floor. (Was a separate minimum dBm.) The airband reads at full gain, as
+// the AM main screen on weak signals; FM at the AGC top entry, as the
+// calibration.
+static int16_t CC_SqlDbm(bool air)
+{
+    uint32_t f = air ? 12500000u : (ccLocked ? ccFoundFreq : ccKnownGood);
+    if (f == 0)
+        f = ccPresets[ccPreset].start;
+    return (int16_t)(RADIO_SqlThreshold(f, 0) / 2u) - 160;
+}
+
 static uint16_t CC_GateRssi(bool air)
 {
     const uint16_t floor = air ? ccAirFloor : ccFmFloor;
-    return SPECTRUM_GateRaw(ccMinDbm, 0, floor);
+    return SPECTRUM_GateRaw(CC_SqlDbm(air), 0, floor);
 }
 
 static void CC_LoadPersisted(void)
@@ -1605,7 +1618,8 @@ static void CC_RenderSpectrum(void)
 
     // Row 1: hint (e.g. TONE SQL ON), live level while locked, progress while searching
     if (ccThrHintMs > 0) {
-        snprintf(line, sizeof(line), "MIN %ddBm<", (int)ccMinDbm);   // UP/DOWN
+        snprintf(line, sizeof(line), "SQL%u %ddBm<", (unsigned)gEeprom.SQUELCH_LEVEL,
+                 (int)CC_SqlDbm(CC_IsAirband()));   // UP/DOWN
     } else if (ccHintMs > 0 && ccHintMsg) {
         snprintf(line, sizeof(line), "%s", ccHintMsg);
     } else if (ccLocked) {
@@ -1676,7 +1690,7 @@ static void CC_RenderSpectrum(void)
         // the minimum dBm set with UP/DOWN, left above the gate line
         {
             const uint8_t gy = (gate && gate < hi) ? CC_Y(gate) : yTop + 6;
-            snprintf(line, sizeof(line), "MIN%d", (int)ccMinDbm);
+            snprintf(line, sizeof(line), "SQL%u", (unsigned)gEeprom.SQUELCH_LEVEL);
             GUI_DisplaySmallest(line, 0, (uint8_t)(gy > yTop + 6 ? gy - 6 : yTop), false, true);
         }
 
@@ -2158,7 +2172,14 @@ static void CC_SaveConfig(void)
 // ccThrSaveMs) so a held key cannot wear the EEPROM.
 static void CC_AdjustThreshold(int8_t dir)
 {
-    ccMinDbm = MinDbmStep(ccMinDbm, dir);
+    // UP/DOWN = the radio's squelch level (as menu Sql), 1..9
+    int8_t lvl = (int8_t)gEeprom.SQUELCH_LEVEL + dir;
+    if (lvl < 1) lvl = 1;
+    if (lvl > 9) lvl = 9;
+    gEeprom.SQUELCH_LEVEL = (uint8_t)lvl;
+    RADIO_ConfigureSquelchAndOutputPower(&gEeprom.VfoInfo[0]);
+    RADIO_ConfigureSquelchAndOutputPower(&gEeprom.VfoInfo[1]);
+    gFlagReconfigureVfos = true;
 
     CC_SquelchFromConfig();
     if (ccLocked) CC_OpenAudio(true);
@@ -2323,12 +2344,14 @@ static void CC_Render(void)
     // floor margin is what decides, show it ("-96>-86dBm"), otherwise a
     // setting below the noise looked as if it did nothing.
     const int effDbm = (int)(CC_GateRssi(CC_IsAirband()) >> 1) - 160;
+    const int sqlDbm = (int)CC_SqlDbm(CC_IsAirband());
+    const unsigned lvl = gEeprom.SQUELCH_LEVEL;
     if (ccThrHintMs > 0)
-        snprintf(line, sizeof(line), "MIN %ddBm<", (int)ccMinDbm);
-    else if (effDbm > ccMinDbm)
-        snprintf(line, sizeof(line), "%d>%ddBm", (int)ccMinDbm, effDbm);
+        snprintf(line, sizeof(line), "SQL%u %ddBm<", lvl, sqlDbm);
+    else if (effDbm > sqlDbm)
+        snprintf(line, sizeof(line), "SQL%u>%ddBm", lvl, effDbm);   // floor decides
     else
-        snprintf(line, sizeof(line), "%ddBm", (int)ccMinDbm);
+        snprintf(line, sizeof(line), "SQL%u %ddBm", lvl, sqlDbm);
     UI_PrintStringSmallNormal(line, 0, 0, 6);
 
     // Row 6 right: what is being received/scanned right now.

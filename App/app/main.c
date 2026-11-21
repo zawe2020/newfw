@@ -6,6 +6,7 @@
 #include "nav_invert.h"
 
 #include "app/action.h"
+#include "app/listscan.h"
 #include "app/app.h"
 #include "app/common.h"
 #ifdef ENABLE_FMRADIO
@@ -620,20 +621,21 @@ static bool MAIN_QuickMenu(void)
     }
 
     switch (sel) {
+        // the aviation scans run on the main screen (app/listscan.c)
         case 0:
-            APP_RunAirbandSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_AIRBAND);
             break;
         case 1:
-            APP_RunCivListSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_CIV);
             break;
         case 2:
-            APP_RunMilSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_MILAIR);
             break;
         case 3:
-            APP_RunMilListSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_MIL);
             break;
         case 4:
-            APP_RunCivMilListSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_CIVMIL);
             break;
         case 5:
             APP_RunPmrSpectrum();
@@ -668,7 +670,7 @@ static bool MAIN_QuickMenu(void)
             APP_RunSatcomSpectrum();
             break;
         case 4:
-            APP_RunSatListSpectrum();
+            LISTSCAN_Start(LISTSCAN_SRC_SAT);
             break;
         case 5:
 #ifdef ENABLE_CLOSE_CALL

@@ -57,6 +57,8 @@ enum BacklightOnRxTx_t gSetting_backlight_on_tx_rx;
     uint8_t       gSetting_am_exp    = 0;   // RX expander on AM (menu AmExp)
     uint8_t       gSetting_am_speed  = 1;   // AM servo gain restore FAST/MED/SLOW (menu AMSpd)
     uint8_t       gSetting_am_bw     = 0;   // AM RX filter 25k / 12.5k / 6.25k (menu AM BW)
+    bool          gListScanActive    = false; // main-screen list scanner running
+    bool          gListScanSweeping  = false; // ... and sweeping (chip in sweep state)
     uint8_t       gSetting_scan_main = 1; // scans hand a signal to the main screen (menu ScnMain)
     uint8_t       gSetting_am_mode = 1; // AM demod path: 0 K1, 1 K5 (default), 2 K5+ (menu AmMode)
     uint8_t       gSetting_rx_hpf = 0; // 300Hz HPF off (KA52M user toggle, vendor default unknown)

@@ -100,7 +100,9 @@ static uint8_t  decay_counter          = 0;
 // Chip squelch referenced to the antenna (ebc81): the REG_78 RSSI
 // comparator reads the level AFTER our gain, so every cut used to move the
 // squelch reference (weak calls dropped out, chatter). Both thresholds are
-// shifted by the gain taken away relative to the stock entry (-7 dB).
+// shifted by the gain taken away. Reference = full gain (0 dB), where the
+// servo sits on weak signals: there SQL behaves exactly as before (ebc81
+// refers to its stock -7 dB entry, which made our SQL 7 dB deafer).
 static uint8_t  sqlBaseOpen = 0, sqlBaseClose = 0;
 static bool     sqlBaseValid = false;
 static int16_t  sqlShiftApplied = 0;
@@ -136,7 +138,7 @@ static void ApplySquelchShift(bool owner)
     if (!sqlBaseValid)
         return;
     const int16_t shift = (enabled && owner)
-        ? (int16_t)((gain_table[0].gain_dB - gain_table[gain_table_index].gain_dB) * 2) : 0;
+        ? (int16_t)(-gain_table[gain_table_index].gain_dB * 2) : 0;
     if (shift == sqlShiftApplied)
         return;
     sqlShiftApplied = shift;
@@ -321,6 +323,7 @@ void AM_Fix_10ms(void)
     if (gCurrentFunction != FUNCTION_FOREGROUND && !FUNCTION_IsRx()) return;
     if (gRxVfo == 0 || gRxVfo->pRX == 0) return;
     if (gRxVfo->Modulation != MODULATION_AM) return;
+    if (gListScanSweeping) return;      // the list scanner owns the gain
 
     sqlOwner = true;
     AM_Fix_Process(gRxVfo->pRX->Frequency);

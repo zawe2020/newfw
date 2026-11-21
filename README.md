@@ -23,8 +23,21 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
     dBm scale uses the calibration of the band being scanned (as the main
     S-meter does), not that of the band the VFO happens to be on;
   - spectrum settings are saved ~1 s after a change.
-- **Scan-to-main** (menu ScnMain, default on): CIV / MIL / CIV+MIL LIST,
-  AIRBAND SCAN, MIL AIR SCAN and Close Call put a signal they find on the
+- **Main-screen scanner** (`App/app/listscan.c`, Quick Menu AIRBAND SCAN,
+  CIV LIST, MIL AIR SCAN, MIL LIST, CIV+MIL LIST, SAT LIST): no spectrum
+  screen. The main screen shows the swept frequency, list position, Sql
+  level, a progress bar and the channel name. A channel whose RSSI reaches
+  the radio's own squelch open level (menu Sql, the calibration table of its
+  band) and passes a second look (RSSI + noise indicator) is tuned on the
+  main screen at once; the main screen's squelch decides (0.6 s, else the
+  channel is skipped 10 s); after a call 2 s for the reply, then on. Heard
+  channels are re-measured every 12 steps for 2 min. Keys: EXIT stop (stays
+  on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
+  SIDE1 block the frequency for good.
+- **Close Call gate = Sql**: UP/DOWN set the radio's squelch level; the gate
+  is that level's calibration open RSSI for the band in use.
+- **Scan-to-main** (menu ScnMain, default on): Close Call puts a signal it
+  finds on the
   main screen (VFO frequency, AM/FM, filter, step; the channel name in the
   second VFO line) and resume after 3 s without reception (on the channel
   that was heard, with the learned noise floors); any key stops the

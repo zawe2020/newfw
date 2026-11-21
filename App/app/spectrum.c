@@ -1406,6 +1406,33 @@ static bool CivMilActive(void)
 }
 
 // Name of a known aviation frequency (CIV or MIL LIST, within 1 kHz), or 0.
+// Main-screen list scanner (app/listscan.c): the built-in lists.
+// id: 1 = MIL, 2 = CIV, 3 = CIV+MIL, 4 = SAT (as LIST_*).
+uint16_t SPECTRUM_ListCount(uint8_t id)
+{
+    switch (id) {
+        case LIST_MIL:    return (uint16_t)ARRAY_SIZE(milList);
+        case LIST_CIV:    return (uint16_t)ARRAY_SIZE(civList);
+        case LIST_CIVMIL: return (uint16_t)ARRAY_SIZE(civMilList);
+        case LIST_SAT:    return (uint16_t)ARRAY_SIZE(satList);
+        default:          return 0;
+    }
+}
+
+uint32_t SPECTRUM_ListEntry(uint8_t id, uint16_t i, const char **name)
+{
+    const ListEntry_t *e;
+    switch (id) {
+        case LIST_MIL:    e = &milList[i];   break;
+        case LIST_CIV:    e = &civList[i];   break;
+        case LIST_CIVMIL: e = civMilList[i]; break;
+        case LIST_SAT:    e = &satList[i];   break;
+        default:          if (name) *name = 0; return 0;
+    }
+    if (name) *name = e->n;
+    return e->f;
+}
+
 const char *SPECTRUM_KnownName(uint32_t f)
 {
     for (uint16_t k = 0; k < ARRAY_SIZE(civList); k++)

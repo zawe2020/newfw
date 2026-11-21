@@ -1,0 +1,505 @@
+// Main-screen scanner for the aviation lists and ranges (see listscan.h).
+//
+// Sweep: the BK4829 is retuned channel after channel with the chip squelch
+// held shut (REG_78 open threshold 255), the audio off and a fixed full
+// front-end gain (REG_13 0x03FF, AGC off), and the RSSI is read after a
+// 1.5 ms settle. A channel whose RSSI reaches the squelch's own open level
+// (menu Sql, the calibration table of its band: VHF / UHF) is looked at once
+// more 25 ms later - RSSI again and the noise indicator against the same
+// Sql level - and only then tuned on the main screen (VFO frequency, AM/FM,
+// filter, step). There the radio's own squelch decides: it opens (the call
+// is heard as on any main-screen frequency) or it does not within 0.6 s and
+// the channel is skipped for 10 s. After a call the main screen keeps the
+// channel for 2 s for the reply, then the sweep continues. Channels heard in
+// the last 2 minutes are measured again between every 12 sweep steps.
+
+#include <string.h>
+
+#include "app/listscan.h"
+#include "app/spectrum.h"
+#ifdef ENABLE_AM_FIX
+    #include "driver/am_fix.h"
+#endif
+#include "driver/bk4819.h"
+#include "driver/bk4819-regs.h"
+#include "driver/gpio.h"
+#include "driver/keyboard.h"
+#include "driver/st7565.h"
+#include "driver/system.h"
+#include "driver/systick.h"
+#include "external/printf/printf.h"
+#include "frequencies.h"
+#include "functions.h"
+#include "misc.h"
+#include "radio.h"
+#include "settings.h"
+#include "ui/helper.h"
+#include "ui/ui.h"
+
+#define LS_PER_TICK     4       // channels per 10 ms tick (~2 ms each)
+#define LS_SETTLE_US    1500    // after a retune, before the RSSI read
+#define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
+#define LS_WAIT_TICKS   60      // tuned: 0.6 s for the chip squelch to open
+#define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
+#define LS_SKIP_N       8
+#define LS_SKIP_SHORT   1000u   // 10 s: tuned but the squelch stayed shut
+#define LS_SKIP_LONG    3000u   // 30 s: UP/DOWN skip while listening
+#define LS_HOT_N        4
+#define LS_HOT_EVERY    12
+#define LS_HOT_KEEP     12000u  // 2 min
+#define LS_SWEEP_R78    0xFFFEu // squelch: open 255 / close 254 = never opens
+
+enum { ST_SWEEP = 0, ST_WAIT, ST_LISTEN };
+
+static uint8_t     lsSrc   = LISTSCAN_SRC_NONE;
+static uint8_t     lsState = ST_SWEEP;
+static uint8_t     lsList  = 0;         // spectrum list id (0 = range)
+static uint32_t    lsStart = 0, lsStep = 0;
+static uint16_t    lsCount = 0, lsIdx = 0;
+static uint32_t    lsF     = 0;         // channel on screen / tuned
+static const char *lsName  = 0;
+static uint16_t    lsTimer = 0;
+static uint16_t    lsReg30 = 0;
+static uint32_t    lsPathF = 0;
+static uint8_t     lsDisp  = 0;
+static uint8_t     lsHotGap = 0, lsHotNext = 0;
+static uint32_t    hotF[LS_HOT_N], hotT[LS_HOT_N];
+static uint32_t    skipF[LS_SKIP_N], skipUntil[LS_SKIP_N];
+static uint8_t     skipNext = 0;
+
+bool LISTSCAN_Active(void)   { return lsSrc != LISTSCAN_SRC_NONE; }
+bool LISTSCAN_Sweeping(void) { return lsSrc != LISTSCAN_SRC_NONE && lsState == ST_SWEEP; }
+
+static uint32_t AbsD(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
+
+static uint32_t ChanAt(uint16_t i, const char **name)
+{
+    if (lsList)
+        return SPECTRUM_ListEntry(lsList, i, name);
+    if (name) *name = 0;
+    return lsStart + (uint32_t)i * lsStep;
+}
+
+static ModulationMode_t ModFor(uint32_t f)
+{
+    if (lsSrc == LISTSCAN_SRC_SAT || f < 10800000u)   // SATCOM, DHC low-VHF
+        return MODULATION_FM;
+    return MODULATION_AM;
+}
+
+static bool Skipped(uint32_t f)
+{
+    for (uint8_t k = 0; k < LS_SKIP_N; k++)
+        if (skipF[k] && AbsD(skipF[k], f) <= 100u &&
+            (int32_t)(skipUntil[k] - gGlobalSysTickCounter) > 0)
+            return true;
+    return false;
+}
+
+static void Skip(uint32_t f, uint32_t ticks)
+{
+    uint8_t k = skipNext;
+    for (uint8_t i = 0; i < LS_SKIP_N; i++)
+        if (skipF[i] && AbsD(skipF[i], f) <= 100u) { k = i; break; }
+    if (k == skipNext)
+        skipNext = (uint8_t)((skipNext + 1u) % LS_SKIP_N);
+    skipF[k]     = f;
+    skipUntil[k] = gGlobalSysTickCounter + ticks;
+}
+
+static void HotAdd(uint32_t f)
+{
+    uint8_t w = 0;
+    for (uint8_t k = 0; k < LS_HOT_N; k++) {
+        if (hotF[k] == f) { w = k; break; }
+        if (hotF[k] == 0 || (int32_t)(hotT[k] - hotT[w]) < 0) w = k;
+    }
+    hotF[w] = f;
+    hotT[w] = gGlobalSysTickCounter;
+}
+
+// The sweep's chip state: squelch shut, audio off, fixed full gain.
+static void SweepRegs(void)
+{
+    BK4819_WriteRegister(BK4819_REG_78, LS_SWEEP_R78);
+    BK4819_SetAGC(false);
+    BK4819_WriteRegister(BK4819_REG_13, 0x03FF);
+    BK4819_SetFilterBandwidth(BK4819_FILTER_BW_WIDE, true);
+    lsReg30 = BK4819_ReadRegister(BK4819_REG_30);
+    if (lsReg30 == 0) {                 // asleep (battery save): wake it
+        BK4819_RX_TurnOn();
+        lsReg30 = BK4819_ReadRegister(BK4819_REG_30);
+    }
+    lsPathF = 0;
+    RADIO_InvalidateAGC();              // the main screen must rebuild it
+}
+
+static void EnterSweep(void)
+{
+    if (gCurrentFunction != FUNCTION_FOREGROUND)
+        FUNCTION_Select(FUNCTION_FOREGROUND);
+    GPIO_DisableAudioPath();
+    gEnableSpeaker = false;
+    gListScanSweeping = true;
+    lsState = ST_SWEEP;
+    lsTimer = 0;
+    SweepRegs();
+}
+
+static uint16_t Measure(uint32_t f)
+{
+    if (lsPathF == 0 || (f < 28000000u) != (lsPathF < 28000000u))
+        BK4819_PickRXFilterPathBasedOnFrequency(f);
+    lsPathF = f;
+    BK4819_SetFrequency(f);
+    BK4819_WriteRegister(BK4819_REG_30, 0);
+    BK4819_WriteRegister(BK4819_REG_30, lsReg30);
+    SYSTICK_DelayUs(LS_SETTLE_US);
+    BK4819_GetRSSI();                   // first read after a retune: discard
+    return BK4819_GetRSSI();
+}
+
+// The squelch's open RSSI for f in the sweep's reading. AM is heard on the
+// main screen at full gain on weak signals (the servo), as the sweep reads;
+// FM at the AGC top entry (-2 dB): its threshold sits 2 dB higher here.
+static uint16_t OpenRssi(uint32_t f)
+{
+    return (uint16_t)(RADIO_SqlThreshold(f, 0) + (ModFor(f) == MODULATION_FM ? 4u : 0u));
+}
+
+// Second look at a candidate: still over the open RSSI, and - unless it is
+// 6 dB over it anyway - the noise indicator under the Sql level's open
+// noise threshold (what the chip squelch checks too): no tuning on a noise
+// spike. The main screen's squelch then has the last word.
+static bool Verify(uint32_t f)
+{
+    SYSTEM_DelayMs(LS_VERIFY_MS);
+    BK4819_GetRSSI();
+    const uint16_t r = BK4819_GetRSSI();
+    const uint16_t open = OpenRssi(f);
+    if (r < open)
+        return false;
+    if (r >= open + 12u)
+        return true;
+    return BK4819_GetExNoiceIndicator() <= RADIO_SqlThreshold(f, 2);
+}
+
+// AIRBAND sweeps the 25 kHz raster; 2 of 3 European 8.33 kHz channels sit
+// 8.33 kHz off it: listen on the strongest of f - 8.33, f, f + 8.33.
+static uint32_t Centre833(uint32_t f)
+{
+    if (lsSrc != LISTSCAN_SRC_AIRBAND)
+        return f;
+    uint32_t best = f;
+    uint32_t bestR = 0;
+    for (int8_t d = -1; d <= 1; d++) {
+        const uint32_t c = f + (uint32_t)((int32_t)d * 833);
+        if (SPECTRUM_IsPermanentlyBlocked(c))
+            continue;
+        uint32_t sum = 0;
+        Measure(c);
+        for (uint8_t k = 0; k < 3; k++) {
+            SYSTICK_DelayUs(1500);
+            sum += BK4819_GetRSSI();
+        }
+        if (sum > bestR + 6) {           // >= 1 dB (3 reads) to move off f
+            bestR = sum;
+            best  = c;
+        }
+    }
+    return best;
+}
+
+static uint8_t StepFor(uint32_t f, ModulationMode_t m)
+{
+    if (m == MODULATION_AM)
+        return (f >= 10800000u && f <= 13700000u) ? STEP_8_33kHz : STEP_25kHz;
+    return STEP_12_5kHz;
+}
+
+// Put f on the main screen: the VFO (RAM) and the full RX setup.
+static void Tune(uint32_t f)
+{
+    VFO_Info_t *v = &gEeprom.VfoInfo[gEeprom.TX_VFO];
+    const ModulationMode_t m = ModFor(f);
+    RADIO_InitInfo(v, FREQ_CHANNEL, f);
+    v->Modulation        = m;
+    v->CHANNEL_BANDWIDTH = (m == MODULATION_AM || f < 10800000u || lsSrc == LISTSCAN_SRC_SAT)
+                               ? BANDWIDTH_WIDE : BANDWIDTH_NARROW;
+    v->STEP_SETTING      = StepFor(f, m);
+    v->StepFrequency     = gStepFrequencyTable[v->STEP_SETTING];
+    RADIO_ConfigureSquelchAndOutputPower(v);
+    gTxVfo = v;
+    gRxVfo = v;
+    gListScanSweeping = false;
+    RADIO_InvalidateAGC();
+    RADIO_SetupRegisters(true);
+    gUpdateDisplay = true;
+}
+
+static void Found(uint32_t f, const char *name)
+{
+    lsF    = Centre833(f);
+    lsName = name ? name : SPECTRUM_KnownName(lsF);
+    Tune(lsF);
+    lsState = ST_WAIT;
+    lsTimer = 0;
+}
+
+// Between every LS_HOT_EVERY steps: the next recently heard channel.
+static bool HotCheck(void)
+{
+    if (++lsHotGap < LS_HOT_EVERY)
+        return false;
+    lsHotGap = 0;
+    for (uint8_t n = 0; n < LS_HOT_N; n++) {
+        const uint8_t k = lsHotNext;
+        lsHotNext = (uint8_t)((lsHotNext + 1u) % LS_HOT_N);
+        if (hotF[k] == 0)
+            continue;
+        if (gGlobalSysTickCounter - hotT[k] > LS_HOT_KEEP) {
+            hotF[k] = 0;
+            continue;
+        }
+        if (Skipped(hotF[k]))
+            continue;
+        if (Measure(hotF[k]) >= OpenRssi(hotF[k]) && Verify(hotF[k])) {
+            Found(hotF[k], 0);
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+static void SweepTick(void)
+{
+    // something reconfigured the chip (e.g. a VFO reload): back to sweep state
+    if (BK4819_ReadRegister(BK4819_REG_78) != LS_SWEEP_R78)
+        SweepRegs();
+
+    for (uint8_t n = 0; n < LS_PER_TICK; n++) {
+        if (HotCheck())
+            return;
+        const char *name;
+        const uint32_t f = ChanAt(lsIdx, &name);
+        if (!SPECTRUM_IsPermanentlyBlocked(f) && !Skipped(f)) {
+            const uint16_t r = Measure(f);
+            if (r >= OpenRssi(f) && Verify(f)) {
+                Found(f, name);
+                return;
+            }
+        }
+        lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+    }
+
+    // the main screen shows where the sweep is (RAM only, ~5 Hz)
+    if (++lsDisp >= 20) {
+        lsDisp = 0;
+        VFO_Info_t *v = &gEeprom.VfoInfo[gEeprom.TX_VFO];
+        lsF = ChanAt(lsIdx, &lsName);
+        if (!lsList)
+            lsName = 0;
+        v->freq_config_RX.Frequency = lsF;
+        v->Modulation = ModFor(lsF);
+        gUpdateDisplay = true;
+    }
+}
+
+void LISTSCAN_Tick10ms(void)
+{
+    if (lsSrc == LISTSCAN_SRC_NONE)
+        return;
+    gBatterySaveCountdown_10ms = battery_save_count_10ms;   // no battery save
+
+    if (lsState == ST_SWEEP) {
+        SweepTick();
+        return;
+    }
+
+    // tuned: the main screen's squelch decides (on AM the noise gate too)
+    bool busy = FUNCTION_IsRx();
+#ifdef ENABLE_AM_FIX
+    if (busy && gRxVfo && gRxVfo->Modulation == MODULATION_AM &&
+        gEeprom.SQUELCH_LEVEL != 0 && !AM_fix_GateIsOpen())
+        busy = false;
+#endif
+    if (gEeprom.SQUELCH_LEVEL == 0) {
+        // Sql 0 = squelch always open: judge the carrier by its level (SQL 1
+        // close RSSI, the reading referred back to full gain on AM)
+        int32_t r = BK4819_GetRSSI();
+#ifdef ENABLE_AM_FIX
+        if (gRxVfo && gRxVfo->Modulation == MODULATION_AM)
+            r -= (int32_t)AM_fix_GetGain_dB() * 2;
+#endif
+        busy = r >= (int32_t)RADIO_SqlThreshold(lsF, 1);
+    }
+    if (lsState == ST_WAIT) {
+        if (busy) {
+            lsState = ST_LISTEN;
+            lsTimer = 0;
+            HotAdd(lsF);
+            gUpdateDisplay = true;
+        } else if (++lsTimer >= LS_WAIT_TICKS) {
+            Skip(lsF, LS_SKIP_SHORT);   // carrier but no squelch: not for 10 s
+            lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+            EnterSweep();
+        }
+        return;
+    }
+
+    // ST_LISTEN
+    if (busy) {
+        lsTimer = 0;
+        HotAdd(lsF);
+    } else if (++lsTimer >= LS_HANG_TICKS) {
+        lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+        EnterSweep();
+    }
+}
+
+void LISTSCAN_Start(uint8_t src)
+{
+    lsList = 0;
+    switch (src) {
+        case LISTSCAN_SRC_CIV:     lsList = 2; break;
+        case LISTSCAN_SRC_MIL:     lsList = 1; break;
+        case LISTSCAN_SRC_CIVMIL:  lsList = 3; break;
+        case LISTSCAN_SRC_SAT:     lsList = 4; break;
+        case LISTSCAN_SRC_AIRBAND: lsStart = 11800000u; lsStep = 2500u; break;
+        case LISTSCAN_SRC_MILAIR:  lsStart = 22500000u; lsStep = 2500u; break;
+        default: return;
+    }
+    if (lsList)
+        lsCount = SPECTRUM_ListCount(lsList);
+    else if (src == LISTSCAN_SRC_AIRBAND)
+        lsCount = (uint16_t)((13667500u - lsStart) / lsStep + 1u);   // to 136.675 (VDL above)
+    else
+        lsCount = (uint16_t)((39997500u - lsStart) / lsStep + 1u);
+    if (lsCount == 0)
+        return;
+
+    if (gCurrentFunction == FUNCTION_POWER_SAVE)
+        FUNCTION_Select(FUNCTION_FOREGROUND);
+    if (gRxIdleMode) {
+        BK4819_Conditional_RX_TurnOn_and_GPIO6_Enable();
+        gRxIdleMode = false;
+    }
+    if (!IS_FREQ_CHANNEL(gEeprom.ScreenChannel)) {
+        gEeprom.ScreenChannel = FREQ_CHANNEL;     // VFO mode
+        SETTINGS_SaveVfoIndices();
+    }
+    gSetting_satcom_afc = (src == LISTSCAN_SRC_SAT);
+
+    lsSrc   = src;
+    lsIdx   = 0;
+    lsDisp  = 19;                       // show the first channel at once
+    lsHotGap = 0;
+    memset(hotF, 0, sizeof(hotF));
+    memset(skipF, 0, sizeof(skipF));
+    gListScanActive = true;
+    EnterSweep();
+    gRequestDisplayScreen = DISPLAY_MAIN;
+    gUpdateDisplay = true;
+}
+
+void LISTSCAN_Stop(void)
+{
+    if (lsSrc == LISTSCAN_SRC_NONE)
+        return;
+    const bool sweeping = lsState == ST_SWEEP;
+    if (sweeping)
+        lsF = ChanAt(lsIdx, 0);
+    gListScanActive = false;
+    if (sweeping)
+        Tune(lsF);                       // leave the radio on the shown channel
+    gListScanSweeping = false;
+    lsSrc = LISTSCAN_SRC_NONE;
+    gSetting_satcom_afc = 0;
+    RADIO_SetupRegisters(true);          // AFC off again, normal squelch
+    // keep the frequency (as typing it would)
+    SETTINGS_SaveChannel(FREQ_CHANNEL, gEeprom.TX_VFO, &gEeprom.VfoInfo[gEeprom.TX_VFO], 2);
+    gUpdateDisplay = true;
+}
+
+bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
+{
+    if (lsSrc == LISTSCAN_SRC_NONE)
+        return false;
+    if (!pressed || held)
+        return true;                    // consumed
+    switch (key) {
+        case KEY_EXIT:
+            LISTSCAN_Stop();
+            break;
+        case KEY_UP:
+        case KEY_DOWN:
+            if (lsState != ST_SWEEP) {  // skip this call / carrier for 30 s
+                Skip(lsF, LS_SKIP_LONG);
+                lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+                EnterSweep();
+            } else {                    // jump 10 % through the list
+                const uint16_t j = (uint16_t)(lsCount / 10u ? lsCount / 10u : 1u);
+                lsIdx = (key == KEY_UP) ? (uint16_t)((lsIdx + j) % lsCount)
+                                        : (uint16_t)((lsIdx + lsCount - (j % lsCount)) % lsCount);
+                lsDisp = 19;
+            }
+            break;
+        case KEY_SIDE1:
+            if (lsState != ST_SWEEP) {  // block this frequency for good
+                SPECTRUM_AddUserBlock(lsF);
+                lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+                EnterSweep();
+            }
+            break;
+        default:
+            break;
+    }
+    gUpdateDisplay = true;
+    return true;
+}
+
+static const char *SrcName(void)
+{
+    switch (lsSrc) {
+        case LISTSCAN_SRC_CIV:     return "CIV";
+        case LISTSCAN_SRC_MIL:     return "MIL";
+        case LISTSCAN_SRC_CIVMIL:  return "CIV+MIL";
+        case LISTSCAN_SRC_SAT:     return "SAT";
+        case LISTSCAN_SRC_AIRBAND: return "AIR";
+        case LISTSCAN_SRC_MILAIR:  return "MIL AIR";
+        default:                   return "";
+    }
+}
+
+void LISTSCAN_Draw(uint8_t line)
+{
+    char s[24];
+    // row 1: list position, state and Sql level
+    snprintf(s, sizeof(s), "%s %u/%u", SrcName(), (unsigned)lsIdx + 1u, (unsigned)lsCount);
+    UI_PrintStringSmallNormal(s, 0, 0, line);
+    snprintf(s, sizeof(s), "%sSQL%u", lsState == ST_LISTEN ? "RX " : lsState == ST_WAIT ? "? " : "",
+             (unsigned)gEeprom.SQUELCH_LEVEL);
+    UI_PrintStringSmallNormal(s, (uint8_t)(128u - strlen(s) * 7u), 0, line);
+
+    // row 2: progress bar (frame + fill)
+    {
+        uint8_t *p = gFrameBuffer[line + 1];
+        const uint8_t fill = (uint8_t)(1u + (uint32_t)(lsIdx + 1u) * 125u / lsCount);
+        for (uint8_t x = 0; x < 128; x++) {
+            uint8_t b = (x == 0 || x == 127) ? 0x7C : 0x44;   // frame rows 2..6
+            if (x > 0 && x < 127 && x <= fill)
+                b = 0x7C;
+            p[x] |= b;
+        }
+    }
+
+    // row 3: channel name (bold when tuned)
+    if (lsName) {
+        snprintf(s, sizeof(s), "%.18s", lsName);
+        if (lsState == ST_SWEEP)
+            UI_PrintStringSmallNormal(s, 0, 0, line + 2);
+        else
+            UI_PrintStringSmallBold(s, 0, 0, line + 2);
+    }
+}

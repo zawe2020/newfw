@@ -383,6 +383,28 @@ void RADIO_ConfigureChannel(const unsigned int VFO, const unsigned int configure
     RADIO_ConfigureSquelchAndOutputPower(pVfo);
 }
 
+// The chip squelch thresholds of the radio's SQL setting for frequency f, from
+// the calibration (VHF / UHF tables): which = 0 open RSSI, 1 close RSSI,
+// 2 open noise, 3 close noise, 4 close glitch, 5 open glitch. RSSI in REG_67
+// units (0.5 dB, dBm = v / 2 - 160) at the main screen's weak-signal gain.
+// SQL 0 (off) answers as SQL 1: the scanners and Close Call need a level.
+// Cached per band group and SQL level.
+uint8_t RADIO_SqlThreshold(uint32_t f, uint8_t which)
+{
+    static uint8_t cache[2][6];
+    static uint8_t cacheLvl[2] = {0xFF, 0xFF};
+    const uint8_t uhf = FREQUENCY_GetBand(f) >= BAND4_174MHz;
+    const uint8_t lvl = gEeprom.SQUELCH_LEVEL ? gEeprom.SQUELCH_LEVEL : 1;
+    if (which > 5) which = 0;
+    if (cacheLvl[uhf] != lvl) {
+        const uint32_t base = (uhf ? 0x010000u : 0x010060u) + lvl;
+        for (uint8_t i = 0; i < 6; i++)
+            PY25Q16_ReadBuffer(base + i * 0x10u, &cache[uhf][i], 1);
+        cacheLvl[uhf] = lvl;
+    }
+    return cache[uhf][which];
+}
+
 void RADIO_ConfigureSquelchAndOutputPower(VFO_Info_t *pInfo)
 {
 

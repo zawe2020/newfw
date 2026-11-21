@@ -198,6 +198,8 @@ void APP_RunCivListSpectrum(void);
 void APP_RunSatListSpectrum(void);
 void APP_RunCivMilListSpectrum(void);
 const char *SPECTRUM_KnownName(uint32_t f);
+uint16_t SPECTRUM_ListCount(uint8_t id);
+uint32_t SPECTRUM_ListEntry(uint8_t id, uint16_t i, const char **name);
 // Scan-to-main: the next run of the same scan keeps its learned noise floors.
 void SPECTRUM_KeepFloorsOnce(void);
 void SPECTRUM_SetScanSource(uint8_t source);

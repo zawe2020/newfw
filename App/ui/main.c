@@ -15,6 +15,7 @@
  */
 
 #include "app/scanhand.h"
+#include "app/listscan.h"
 #include <string.h>
 #include <stdlib.h>  // abs()
 #include "menu.h"
@@ -525,6 +526,12 @@ void UI_DisplayMain(void)
 
         // Scan-to-main: the other VFO's place shows where the signal came
         // from and its name (while the VFO is still on that frequency).
+        // Main-screen list scanner: position, Sql, progress bar, name.
+        if (!isMainVFO && LISTSCAN_Active())
+        {
+            LISTSCAN_Draw(line);
+            continue;
+        }
         if (!isMainVFO && SCANHAND_Label() != NULL)
         {
             const char *src  = SCANHAND_Source();

@@ -27,6 +27,7 @@
 #endif
 #include "app/generic.h"
 #include "app/scanhand.h"
+#include "app/listscan.h"
 #include "app/close_call.h"
 #include "app/main.h"
 #include "app/menu.h"
@@ -566,6 +567,7 @@ void APP_Update(void)
             || gEeprom.BATTERY_SAVE == 0
             || gCssBackgroundScan
             || gScreenToDisplay != DISPLAY_MAIN
+            || gListScanActive
 #ifdef ENABLE_FMRADIO
             || gFmRadioMode
 #endif
@@ -820,6 +822,7 @@ void APP_TimeSlice10ms(void)
 #ifdef ENABLE_AM_FIX
     AM_Fix_10ms();
 #endif
+    LISTSCAN_Tick10ms();            // main-screen list scanner
 
 #ifdef ENABLE_CLOSE_CALL
     // CC holds its lock entirely on its own screen now; there is no main-screen
@@ -1092,6 +1095,10 @@ static void ProcessKey(KEY_Code_t Key, bool bKeyPressed, bool bKeyHeld)
         SCANHAND_UserKey();         // the user takes over: no auto-resume
 
     gBatterySaveCountdown_10ms = battery_save_count_10ms;
+
+    // the main-screen list scanner owns the keys while it runs
+    if (LISTSCAN_Key((uint8_t)Key, bKeyPressed, bKeyHeld))
+        return;
 
     if (gEeprom.AUTO_KEYPAD_LOCK)
         gKeyLockCountdown = gEeprom.AUTO_KEYPAD_LOCK * 30;     // 15 seconds step
