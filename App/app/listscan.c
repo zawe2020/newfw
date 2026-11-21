@@ -10,8 +10,9 @@
 // filter, step). There the radio's own squelch decides: it opens (the call
 // is heard as on any main-screen frequency) or it does not within 0.6 s and
 // the channel is skipped for 10 s. After a call the main screen keeps the
-// channel for 2 s for the reply, then the sweep continues. Channels heard in
-// the last 2 minutes are measured again between every 12 sweep steps.
+// channel for 2 s for the reply, then the sweep continues. The 6 channels
+// heard most recently (5 minutes) are measured again between every 4 sweep
+// steps and never get an automatic skip.
 
 #include <string.h>
 
@@ -51,9 +52,9 @@ static uint8_t        lsSpeed       = 1;
 #define LS_SKIP_N       8
 #define LS_SKIP_SHORT   1000u   // 10 s: tuned but the squelch stayed shut
 #define LS_SKIP_LONG    3000u   // 30 s: UP/DOWN skip while listening
-#define LS_HOT_N        4
-#define LS_HOT_EVERY    12
-#define LS_HOT_KEEP     12000u  // 2 min
+#define LS_HOT_N        6       // busy channels remembered ...
+#define LS_HOT_EVERY    4       // ... re-measured between every 4 sweep steps ...
+#define LS_HOT_KEEP     30000u  // ... for 5 min after they were last heard
 #define LS_DISP_TICKS   4       // screen refresh while sweeping: 40 ms (25 Hz)
 #define LS_SWEEP_R78    0xFFFEu // squelch: open 255 / close 254 = never opens
 
@@ -113,6 +114,16 @@ static void Skip(uint32_t f, uint32_t ticks)
         skipNext = (uint8_t)((skipNext + 1u) % LS_SKIP_N);
     skipF[k]     = f;
     skipUntil[k] = gGlobalSysTickCounter + ticks;
+}
+
+// Heard in the last LS_HOT_KEEP: a busy channel (no automatic skips).
+static bool IsHot(uint32_t f)
+{
+    for (uint8_t k = 0; k < LS_HOT_N; k++)
+        if (hotF[k] && AbsD(hotF[k], f) <= 100u &&
+            gGlobalSysTickCounter - hotT[k] <= LS_HOT_KEEP)
+            return true;
+    return false;
 }
 
 static void HotAdd(uint32_t f)
@@ -351,7 +362,10 @@ void LISTSCAN_Tick10ms(void)
             HotAdd(lsF);
             gUpdateDisplay = true;
         } else if (++lsTimer >= LS_WAIT_TICKS) {
-            Skip(lsF, LS_SKIP_SHORT);   // carrier but no squelch: not for 10 s
+            // carrier but no squelch: not for 10 s - unless it is a busy
+            // channel, which is opened every time it shows up
+            if (!IsHot(lsF))
+                Skip(lsF, LS_SKIP_SHORT);
             lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
             EnterSweep();
         }

@@ -33,8 +33,9 @@ is not in the firmware: every radio keeps and uses its own.
   the radio's own squelch open level (menu Sql, the calibration table of its
   band) and passes a second look (RSSI + noise indicator) is tuned on the
   main screen at once; the main screen's squelch decides (0.6 s, else the
-  channel is skipped 10 s); after a call 2 s for the reply, then on. Heard
-  channels are re-measured every 12 steps for 2 min. Keys: EXIT stop (stays
+  channel is skipped 10 s, busy channels never); after a call 2 s for the
+  reply, then on. The 6 channels heard last (5 min) are re-measured every 4
+  steps. Keys: EXIT stop (stays
   on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
   SIDE1 block the frequency for good, 7 the settle time per channel (S1
   1.5 / S2 3 (default) / S3 6 / S4 10 / S5 15 ms). A channel is a candidate
