@@ -412,6 +412,7 @@ static uint16_t autoNoiseFloor = RSSI_MAX_VALUE;
 static uint16_t scanFloor = 0;
 static ModulationMode_t scanBaseModulation = MODULATION_FM; // VFO demod at entry
 static bool graphWarmup = false; // hide the graph until the first sweep settles
+static uint8_t warmCount = 0;     // channel sweeps: settled readings so far
 
 // Per-position noise bins for the channel sweep (position = i & 127): each
 // channel is gated against its OWN noise instead of the average of the whole
@@ -2699,6 +2700,14 @@ static void Measure()
     scanInfo.rssi = rssi;
     SetRssiHistory(scanInfo.i, rssi);
 
+    // Channel sweeps open per channel, so a busy list rarely completes a
+    // whole round trip without an open: the graph (hidden until the first
+    // completed sweep) then stayed away. The settling only concerns the
+    // first readings after entry: show the graph after 24 of them.
+    if (graphWarmup && scanSource == SCAN_SRC_CHANNELS && !isListening &&
+        ++warmCount >= 24)
+        graphWarmup = false;
+
     if (IsSurveyPreset() && !isListening && currentState == SPECTRUM && rssi > 0)
     {
         const uint8_t slot = GetHistorySlot(scanInfo.i);
@@ -2774,16 +2783,19 @@ static void RequestAutoTriggerRecalibration()
 
 static void RearmRuntimeState()
 {
-    keepFloorsNow = false;              // used by this session's init only
     settings.dbMin = -128;
     settings.dbMax = -97;
+    warmCount = 0;
     memset(rssiHistory, 0, sizeof(rssiHistory));
     memset(peakHoldY,   PEAK_HOLD_INIT, sizeof(peakHoldY));
     memset(peakHoldAge, 0,              sizeof(peakHoldAge));
     rssiSmoothed = 0;
     manualDbMaxTimer = 0;
-    graphWarmup = true;   // the first sweep runs unsettled: draw after it completes
-    
+    // the first sweep runs unsettled: draw after it completes (not after a
+    // scan-to-main resume of the same scan: the chain is settled then)
+    graphWarmup = !keepFloorsNow;
+    keepFloorsNow = false;              // used by this session's init only
+
     RelaunchScan();
 
     redrawScreen = true;
