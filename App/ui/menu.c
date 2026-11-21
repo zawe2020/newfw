@@ -64,6 +64,7 @@ const t_menu_item MenuList[] =
     {"AmExp",       MENU_AM_EXP        },
     {"AMSpd",       MENU_AM_SPEED      },
     {"AM BW",       MENU_AM_BW         },
+    {"AmBst",       MENU_AM_BOOST      },
     {"ScnMain",     MENU_SCAN_MAIN     },
     {"Roger",       MENU_ROGER         },
     {"STE",         MENU_STE           },
@@ -786,6 +787,7 @@ void UI_DisplayMenu(void)
                 break;
         case MENU_SCAN_MAIN:
         case MENU_AM_EXP:
+        case MENU_AM_BOOST:
                 strcpy(String, gSubMenu_OFF_ON[gSubMenuSelection]);
                 break;
         case MENU_AM_TARGET:

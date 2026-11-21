@@ -89,12 +89,20 @@ static const uint8_t decay_ticks[3] = {4, 8, 16};
 #define AM_GATE_DROP_TICKS   5 // ... for 50 ms: the carrier is gone, mute
 #define AM_FLOOR_RISE         2 // floor may rise only 1 dB per 2 s window
 
-// Absolute open level (dBm) per SQL step: SQL1 -119 ... SQL5 -107 ... SQL9 -95.
+// Absolute open level per SQL step: the AM squelch scale (radio.c,
+// SQL1 -113 ... SQL3 -105 ... SQL9 -81 dBm), as the chip squelch.
 static int16_t AM_gate_abs_open(void)
 {
-    const int16_t dBm = (int16_t)(-122 + 3 * (int16_t)gEeprom.SQUELCH_LEVEL);
-    return (int16_t)((dBm + 160) * 2);
+    return (int16_t)RADIO_AmSqlRssi(gEeprom.SQUELCH_LEVEL, false);
 }
+
+// AM audio leveller (menu AmBst): on AM the audio follows the carrier, so a
+// far aircraft - the front end already at full gain - played 10-20 dB
+// softer than a near one. While a carrier is heard, the AF gain is raised by
+// the dB the carrier sits under the AMTarg level (the 80 ms peak minus the
+// 5 dB voice peak), up to 16 dB, 1 dB per 50 ms; held through the silences.
+#define AM_AF_BOOST_MAX 16
+static uint8_t afBoost = 0, afTick = 0;
 
 static uint8_t  gain_table_index       = 0;
 static uint8_t  gain_table_index_prev  = 0;
@@ -303,6 +311,8 @@ void AM_fix_enable(bool on)
         BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
     } else {
         ApplySquelchShift(false);       // hand the squelch back un-shifted
+        afBoost = 0;
+        BK4819_SetRxAfBoost(0);         // FM: the user's volume only
     }
 }
 
@@ -434,6 +444,22 @@ void AM_Fix_ProcessTicks(uint32_t freq, uint8_t ticks, bool gate)
     BK4819_WriteRegister(BK4819_REG_13, gain_table[gain_table_index].reg_val);
     if (changed && owner)
         ApplySquelchShift(true);
+
+    if (owner && gSetting_am_boost) {
+        if (!gateClosed && gEeprom.SQUELCH_LEVEL != 0 && ++afTick >= 5) {
+            afTick = 0;
+            int16_t def = (int16_t)((DESIRED_RSSI - ((int16_t)pk + gain_table[gain_table_index].gain_dB * 2)) / 2)
+                          + AM_PEAK_OVER_DB;
+            if (def < 0) def = 0;
+            if (def > AM_AF_BOOST_MAX) def = AM_AF_BOOST_MAX;
+            if (afBoost < def) afBoost++;
+            else if (afBoost > def) afBoost--;
+            BK4819_SetRxAfBoost(afBoost);
+        }
+    } else if (owner && afBoost) {
+        afBoost = 0;
+        BK4819_SetRxAfBoost(0);
+    }
 
     if (gate)
         AM_fix_noise_gate(norm, ticks);

@@ -39,6 +39,13 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   settled second look (25 ms) applies all three chip-squelch criteria at the
   Sql level's thresholds (RSSI, noise, glitch); a tuned channel whose squelch
   does not open within 0.4 s is skipped for 10 s.
+- **AM squelch scale**: on AM (main screen, list scanner, Close Call airband)
+  Sql uses 4 dB steps - open -117 + 4 x Sql dBm (Sql1 -113, Sql3 -105, Sql5
+  -97, Sql8 -85, Sql9 -81), close 3 dB under; the calibration's RSSI levels
+  span only 8 dB over Sql 1-9. FM keeps the calibration.
+- **AM audio leveller** (menu AmBst, default ON): while a carrier is heard,
+  the AF gain is raised by the dB the carrier sits under AMTarg (front end
+  already at full gain: far aircraft), up to 16 dB, 1 dB per 50 ms.
 - **Always-on display** (menu AOD, OFF / DIM 1-9): after the light timeout
   the screen stays lit at that dim level (it is BLMin) instead of going
   dark; full brightness on a key and, switched on with it, on every call.

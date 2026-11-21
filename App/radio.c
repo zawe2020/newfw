@@ -389,8 +389,23 @@ void RADIO_ConfigureChannel(const unsigned int VFO, const unsigned int configure
 // units (0.5 dB, dBm = v / 2 - 160) at the main screen's weak-signal gain.
 // SQL 0 (off) answers as SQL 1: the scanners and Close Call need a level.
 // Cached per band group and SQL level.
-uint8_t RADIO_SqlThreshold(uint32_t f, uint8_t which)
+// AM squelch scale (airband, mil air): the calibration RSSI levels span only
+// 8 dB from SQL 1 to SQL 9 (VHF 107..123 = -106.5..-98.5 dBm): SQL 3 and
+// SQL 8 sounded the same. AM uses its own 4 dB steps, SQL 3 kept where it
+// was: open -117 + 4 x SQL dBm (SQL1 -113, SQL3 -105, SQL5 -97, SQL8 -85,
+// SQL9 -81), close 3 dB under it. Noise / glitch stay the calibration's.
+uint8_t RADIO_AmSqlRssi(uint8_t level, bool close)
 {
+    if (level == 0) level = 1;
+    if (level > 9)  level = 9;
+    const int16_t dBm = (int16_t)(-117 + 4 * (int16_t)level) - (close ? 3 : 0);
+    return (uint8_t)((dBm + 160) * 2);
+}
+
+uint8_t RADIO_SqlThreshold(uint32_t f, uint8_t which, bool am)
+{
+    if (am && which <= 1)
+        return RADIO_AmSqlRssi(gEeprom.SQUELCH_LEVEL, which == 1);
     static uint8_t cache[2][6];
     static uint8_t cacheLvl[2] = {0xFF, 0xFF};
     const uint8_t uhf = FREQUENCY_GetBand(f) >= BAND4_174MHz;
@@ -440,6 +455,10 @@ void RADIO_ConfigureSquelchAndOutputPower(VFO_Info_t *pInfo)
 
         for(uint8_t i = 0; i < 6; i++) {
             PY25Q16_ReadBuffer(Base + (i * 0x10), sq_ptrs[i], 1);
+        }
+        if (pInfo->Modulation == MODULATION_AM) {      // AM squelch scale
+            pInfo->SquelchOpenRSSIThresh  = RADIO_AmSqlRssi(gEeprom.SQUELCH_LEVEL, false);
+            pInfo->SquelchCloseRSSIThresh = RADIO_AmSqlRssi(gEeprom.SQUELCH_LEVEL, true);
         }
 
         uint16_t noise_open   = pInfo->SquelchOpenNoiseThresh;
@@ -625,6 +644,7 @@ void RADIO_SetupRegisters(bool switchToForeground)
         ( 0u << 10)                 |     // AF Rx Gain-1
         (gEeprom.VOLUME_GAIN << 4) |     // AF Rx Gain-2
         (gEeprom.DAC_GAIN    << 0));     // AF DAC Gain (after Gain-1 and Gain-2)
+    BK4819_ForgetRxAfBoost();
     BK4819_SetRxAudioGain();
     uint16_t InterruptMask = BK4819_REG_3F_SQUELCH_FOUND | BK4819_REG_3F_SQUELCH_LOST;
 

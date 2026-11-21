@@ -569,7 +569,7 @@ static int16_t CC_SqlDbm(bool air)
     uint32_t f = air ? 12500000u : (ccLocked ? ccFoundFreq : ccKnownGood);
     if (f == 0)
         f = ccPresets[ccPreset].start;
-    return (int16_t)(RADIO_SqlThreshold(f, 0) / 2u) - 160;
+    return (int16_t)(RADIO_SqlThreshold(f, 0, air) / 2u) - 160;
 }
 
 static uint16_t CC_GateRssi(bool air)

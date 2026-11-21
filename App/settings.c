@@ -79,6 +79,7 @@ void SETTINGS_InitEEPROM(void)
     // 0x00A00C (spare): AMSpd bits 0-1, AM BW bits 2-3 (0xFF = defaults)
     gSetting_am_speed  = (Data[4] == 0xFF || (Data[4] & 3u) > 2) ? 1 : (Data[4] & 3u);
     gSetting_am_bw     = (Data[4] == 0xFF || ((Data[4] >> 2) & 3u) > 2) ? 0 : ((Data[4] >> 2) & 3u);
+    gSetting_am_boost  = (Data[4] >> 4) & 1u;      // bit 4: AmBst ON (older saves / 0xFF: ON)
     gEeprom.BACKLIGHT_TIME        = (Data[5] < 62) ? Data[5] : 12;
     #ifdef ENABLE_FEAT_F4HWN_NARROWER
         gEeprom.TAIL_TONE_ELIMINATION = Data[6] & 0x01;
@@ -455,7 +456,7 @@ void SETTINGS_SaveSettings(void)
     State[0] = (gEeprom.BACKLIGHT_MIN << 4) + gEeprom.BACKLIGHT_MAX;
     State[1] = gEeprom.CHANNEL_DISPLAY_MODE;
     State[2] = (uint8_t)(-gSetting_am_target);
-    State[4] = (uint8_t)(0xF0u | (gSetting_am_speed & 3u) | ((gSetting_am_bw & 3u) << 2));
+    State[4] = (uint8_t)(0xE0u | (gSetting_am_boost ? 0x10u : 0u) | (gSetting_am_speed & 3u) | ((gSetting_am_bw & 3u) << 2));
     State[3] = gEeprom.BATTERY_SAVE;
     
     #ifdef ENABLE_FEAT_F4HWN

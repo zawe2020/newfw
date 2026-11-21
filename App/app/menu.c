@@ -299,6 +299,7 @@ int MENU_GetLimits(uint8_t menu_id, int32_t *pMin, int32_t *pMax)
             break;
         case MENU_SCAN_MAIN:
         case MENU_AM_EXP:
+        case MENU_AM_BOOST:
             *pMax = 1;
             break;
         case MENU_AM_TARGET:
@@ -476,6 +477,9 @@ void MENU_AcceptSetting(void)
             break;
         case MENU_AM_SPEED:
             gSetting_am_speed = gSubMenuSelection;
+            break;
+        case MENU_AM_BOOST:
+            gSetting_am_boost = gSubMenuSelection;
             break;
         case MENU_AM_BW:
             gSetting_am_bw = gSubMenuSelection;
@@ -896,6 +900,9 @@ void MENU_ShowCurrentSetting(void)
             break;
         case MENU_AM_SPEED:
             gSubMenuSelection = gSetting_am_speed;
+            break;
+        case MENU_AM_BOOST:
+            gSubMenuSelection = gSetting_am_boost;
             break;
         case MENU_AM_BW:
             gSubMenuSelection = gSetting_am_bw;

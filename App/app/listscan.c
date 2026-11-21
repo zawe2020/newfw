@@ -171,7 +171,7 @@ static uint16_t Measure(uint32_t f)
 // FM at the AGC top entry (-2 dB): its threshold sits 2 dB higher here.
 static uint16_t OpenRssi(uint32_t f)
 {
-    return (uint16_t)(RADIO_SqlThreshold(f, 0) + (ModFor(f) == MODULATION_FM ? 4u : 0u));
+    return (uint16_t)(RADIO_SqlThreshold(f, 0, ModFor(f) == MODULATION_AM) + (ModFor(f) == MODULATION_FM ? 4u : 0u));
 }
 
 // Second look at a candidate, 25 ms later, with all three criteria of the
@@ -186,9 +186,9 @@ static bool Verify(uint32_t f)
     BK4819_GetRSSI();
     if (BK4819_GetRSSI() < OpenRssi(f))
         return false;
-    if (BK4819_GetExNoiceIndicator() > RADIO_SqlThreshold(f, 2))
+    if (BK4819_GetExNoiceIndicator() > RADIO_SqlThreshold(f, 2, false))
         return false;
-    return BK4819_GetGlitchIndicator() <= RADIO_SqlThreshold(f, 5);
+    return BK4819_GetGlitchIndicator() <= RADIO_SqlThreshold(f, 5, false);
 }
 
 // AIRBAND sweeps the 25 kHz raster; 2 of 3 European 8.33 kHz channels sit
@@ -339,7 +339,7 @@ void LISTSCAN_Tick10ms(void)
         if (gRxVfo && gRxVfo->Modulation == MODULATION_AM)
             r -= (int32_t)AM_fix_GetGain_dB() * 2;
 #endif
-        busy = r >= (int32_t)RADIO_SqlThreshold(lsF, 1);
+        busy = r >= (int32_t)RADIO_SqlThreshold(lsF, 1, ModFor(lsF) == MODULATION_AM);
     }
     if (lsState == ST_WAIT) {
         if (busy) {

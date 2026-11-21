@@ -1274,12 +1274,36 @@ void BK4819_SetRxAudioMute(bool mute) {
     BK4819_SetRxAudioGain();
 }
 
+// AM audio leveller (am_fix, menu AmBst): extra AF gain in dB on top of the
+// user's volume - AF Rx Gain-2 first (0.5 dB/step, up to 63), then the DAC
+// gain (~2 dB/step, up to 15).
+static uint8_t rxAfBoost = 0;
+
+void BK4819_SetRxAfBoost(uint8_t dB) {
+    if (dB == rxAfBoost) return;
+    rxAfBoost = dB;
+    BK4819_SetRxAudioGain();
+}
+
+void BK4819_ForgetRxAfBoost(void) {
+    rxAfBoost = 0;                      // REG_48 was just rewritten without it
+}
+
 void BK4819_SetRxAudioGain(void) {
+    uint16_t g2  = gEeprom.VOLUME_GAIN;
+    uint16_t dac = gEeprom.DAC_GAIN;
+    uint16_t b2  = (uint16_t)rxAfBoost * 2u;      // in 0.5 dB
+    const uint16_t room = (g2 < 63u) ? (uint16_t)(63u - g2) : 0u;
+    const uint16_t add  = (b2 < room) ? b2 : room;
+    g2 += add;
+    b2 -= add;
+    dac += (b2 + 3u) / 4u;                        // 2 dB = 4 half-dB
+    if (dac > 15u) dac = 15u;
     BK4819_WriteRegister(BK4819_REG_48, rxAudioMuted ? 0u : (uint16_t)(
         (11u << 12)                |     // ??? .. 0 ~ 15, doesn't seem to make any difference
         ( 0u << 10)                |     // AF Rx Gain-1
-        (gEeprom.VOLUME_GAIN << 4) |     // AF Rx Gain-2
-        (gEeprom.DAC_GAIN    << 0)));    // AF DAC Gain (after Gain-1 and Gain-2)
+        (g2  << 4)                 |     // AF Rx Gain-2
+        (dac << 0)));                    // AF DAC Gain (after Gain-1 and Gain-2)
 }
 
 bool BK4819_GetFrequencyScanResult(uint32_t *pFrequency)

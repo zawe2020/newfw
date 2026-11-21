@@ -100,6 +100,7 @@ enum
     MENU_AM_EXP,
     MENU_AM_SPEED,
     MENU_AM_BW,
+    MENU_AM_BOOST,
     MENU_CALRST
 };
 
