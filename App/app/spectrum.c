@@ -2074,6 +2074,25 @@ uint16_t GetRssi()
 // peak frequency and require the signal to still be there (stability window
 // of 10 raw units, like the stock scanner's second read). A lone noise spike
 // at the end of a sweep no longer opens the audio with no carrier present.
+// Aviation scans, two stages. The quick sweep reading of a channel comes
+// out a few dB under its settled level (the receiver has just been retuned):
+// a far aircraft that the main screen opens on at once read under the dBm
+// gate in the sweep and was never even confirmed. Now anything 5 dB over its
+// own noise is a CANDIDATE; the confirmation then measures the settled level
+// and only that has to clear the dBm gate. A candidate that settles under the
+// gate costs one 20 ms read.
+#define CAND_MARGIN 10      // raw (0.5 dB): 5 dB over the noise floor
+static uint16_t CandidateLevel(uint16_t openLevel)
+{
+    if (!AviationScan() || IsSurveyPreset())
+        return openLevel;
+    const uint16_t base = ScanFloorBase();
+    if (base == 0)
+        return openLevel;
+    const uint16_t c = (uint16_t)(base + CAND_MARGIN);
+    return (c < openLevel) ? c : openLevel;
+}
+
 static bool ConfirmPeakOpen(uint16_t openLevel)
 {
     // Channel scans (lists, memories): known channels, 3 dB tolerance.
@@ -2084,6 +2103,8 @@ static bool ConfirmPeakOpen(uint16_t openLevel)
     SetF(peak.f);
     SYSTEM_DelayMs(dly);
     uint16_t rssi2 = GetRssi();
+    if (rssi2 < openLevel)          // settled under the gate: done (20 ms)
+        return false;
     SYSTEM_DelayMs(dly);
     uint16_t rssi3 = GetRssi();
     SYSTEM_DelayMs(dly);
@@ -2205,7 +2226,7 @@ static uint32_t confirmFailF = 0;
 
 static bool TryOpenPeak(void)
 {
-    if (!IsPeakOverOpenLevel())
+    if (peak.rssi < CandidateLevel(GetOpenLevel()))
         return false;
     if (ConfirmPeakOpen(GetOpenLevel()))
     {
@@ -4706,7 +4727,7 @@ static bool ChannelTryOpen(uint32_t f, uint16_t rssi, uint16_t ch)
     uint16_t gate = ComputeTriggerLevel();
     gate = (gate <= (uint16_t)(RSSI_MAX_VALUE - LISTEN_OPEN_HYST_RSSI))
                ? (uint16_t)(gate + LISTEN_OPEN_HYST_RSSI) : RSSI_MAX_VALUE;
-    if (rssi < gate)
+    if (rssi < CandidateLevel(gate))
     {
         peak = savedPeak;
         peakCh = savedPeakCh;

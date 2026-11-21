@@ -33,6 +33,10 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   own noise gate (not at the end of the sweep), re-measure the last 4 active
   channels between every 12 list steps for 2 minutes, and check a channel
   that keeps failing the confirmation only every other sweep.
+- **Aviation scans, two stages**: anything 5 dB over its own noise is a
+  candidate; the confirmation measures the settled level (the quick sweep
+  reading comes out low) and only that has to clear the dBm gate (a
+  candidate that settles under it costs one 20 ms read).
 - **AM**: the main screen uses the software AM gain servo (`ENABLE_AM_FIX`,
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
   servo during airband locks. The gate mutes 50 ms after the carrier drops
