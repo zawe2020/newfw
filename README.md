@@ -52,7 +52,7 @@ is not in the firmware: every radio keeps and uses its own.
   all three chip-squelch criteria at the Sql level (RSSI, noise, glitch).
   No pauses or timeouts on channels: a channel that did not open (failed
   the 15 ms second look, tuned without the squelch opening, or an AM silent
-  carrier - squelch open, RSSI flat < 2 dB for 3 s) is remembered with its
+  carrier - squelch open, RSSI flat < 1 dB for 8 s) is remembered with its
   level, still measured every pass and looked at again as soon as it reads
   2 dB stronger (a silent carrier also every 10 s). After a call: 1 s,
   then the sweep goes on in the background and the channel just heard is
