@@ -441,6 +441,7 @@ void LISTSCAN_Start(uint8_t src)
         case LISTSCAN_SRC_MIL:     lsList = 1; break;
         case LISTSCAN_SRC_CIVMIL:  lsList = 3; break;
         case LISTSCAN_SRC_SAT:     lsList = 4; break;
+        case LISTSCAN_SRC_NL:      lsList = 5; break;
         case LISTSCAN_SRC_AIRBAND: lsStart = 11800000u; lsStep = 2500u; break;
         case LISTSCAN_SRC_MILAIR:  lsStart = 22500000u; lsStep = 2500u; break;
         case LISTSCAN_SRC_PMR:     lsStart = 44600625u; lsStep = 1250u; lsCount = 16; break;
@@ -570,6 +571,7 @@ static const char *SrcName(void)
         case LISTSCAN_SRC_SATCOM:  return "SATCOM";
         case LISTSCAN_SRC_CHANNELS: return "CH";
         case LISTSCAN_SRC_RANGE:   return "RANGE";
+        case LISTSCAN_SRC_NL:      return "NL";
         default:                   return "";
     }
 }

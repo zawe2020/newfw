@@ -1361,6 +1361,48 @@ static const ListEntry_t *const civMilList[] = {
     &milList[227], &milList[228], &milList[229],
 };
 
+// NL LIST: local - Dutch airports (tower / approach / arrival / ground /
+// delivery, the small fields' radio, FIC Amsterdam Info, 121.5), traffic
+// coming into the Netherlands (the SUGOL / ARTIP / RIVER holdings, the
+// Amsterdam ACC inbound sectors, MUAC Delta = the NL upper airspace) and the
+// Dutch military (towers, ground, arrival, RAPCON, DutchMil Radar / Info,
+// CAPP, QRA, the squadrons and wings, Cornfield Range). No handling,
+// de-icing, gliding, ATIS / VOLMET (continuous: the scanner would sit on
+// them), departures or foreign MUAC sectors. Sorted, duplicates dropped.
+static const ListEntry_t *const nlList[] = {
+    &milList[0], &milList[1], &milList[2], &milList[3], &milList[4], &milList[5],
+    &milList[6], &milList[7], &milList[8], &civList[0], &civList[1], &civList[3],
+    &civList[4], &civList[5], &civList[6], &civList[7], &milList[9], &civList[8],
+    &civList[9], &civList[10], &civList[11], &civList[12], &civList[13], &civList[14],
+    &civList[15], &milList[10], &civList[16], &civList[17], &civList[18], &civList[19],
+    &milList[11], &civList[20], &civList[21], &milList[12], &civList[22], &civList[23],
+    &milList[13], &civList[24], &civList[25], &civList[28], &civList[29], &civList[31],
+    &civList[33], &civList[34], &milList[15], &civList[38], &milList[16], &civList[43],
+    &civList[46], &civList[49], &milList[18], &civList[51], &civList[62], &milList[19],
+    &milList[20], &milList[21], &civList[72], &civList[73], &civList[74], &civList[76],
+    &milList[22], &civList[77], &milList[23], &civList[79], &milList[24], &milList[25],
+    &civList[84], &milList[26], &civList[87], &civList[90], &civList[91], &milList[28],
+    &civList[93], &civList[94], &civList[95], &milList[30], &milList[31], &civList[107],
+    &milList[32], &civList[108], &civList[110], &milList[38], &civList[140], &milList[39],
+    &milList[40], &civList[147], &civList[149], &civList[152], &civList[153], &civList[156],
+    &civList[157], &civList[158], &civList[159], &milList[42], &milList[43], &milList[44],
+    &milList[45], &milList[47], &milList[48], &milList[49], &milList[50], &milList[51],
+    &milList[53], &milList[54], &milList[55], &milList[57], &milList[58], &milList[62],
+    &milList[64], &milList[66], &milList[67], &milList[69], &milList[71], &milList[73],
+    &milList[74], &milList[77], &milList[79], &milList[81], &milList[83], &milList[86],
+    &milList[88], &milList[90], &milList[92], &milList[93], &milList[95], &milList[96],
+    &milList[98], &milList[99], &milList[100], &milList[101], &milList[102], &milList[104],
+    &milList[106], &milList[107], &milList[108], &milList[109], &milList[110], &milList[112],
+    &milList[113], &milList[114], &milList[115], &milList[116], &milList[117], &milList[120],
+    &milList[127], &milList[128], &milList[131], &milList[139], &milList[140], &milList[143],
+    &milList[144], &milList[145], &milList[148], &milList[150], &milList[151], &milList[152],
+    &milList[154], &milList[155], &milList[156], &milList[159], &milList[160], &milList[161],
+    &milList[162], &milList[164], &milList[166], &milList[167], &milList[169], &milList[170],
+    &milList[172], &milList[173], &milList[175], &milList[176], &milList[177], &milList[179],
+    &milList[180], &milList[185], &milList[186], &milList[187], &milList[188], &milList[189],
+    &milList[190], &milList[191], &milList[192], &milList[194], &milList[195], &milList[200],
+};
+
 enum
 {
     LIST_NONE = 0,
@@ -1368,6 +1410,7 @@ enum
     LIST_CIV,
     LIST_CIVMIL,
     LIST_SAT,
+    LIST_NL,
 };
 static uint8_t                    scanList  = LIST_NONE;   // active built-in list
 static const ListEntry_t         *scanListA = 0;           // array lists ...
@@ -1407,7 +1450,7 @@ static bool CivMilActive(void)
 
 // Name of a known aviation frequency (CIV or MIL LIST, within 1 kHz), or 0.
 // Main-screen list scanner (app/listscan.c): the built-in lists.
-// id: 1 = MIL, 2 = CIV, 3 = CIV+MIL, 4 = SAT (as LIST_*).
+// id: 1 = MIL, 2 = CIV, 3 = CIV+MIL, 4 = SAT, 5 = NL (as LIST_*).
 uint16_t SPECTRUM_ListCount(uint8_t id)
 {
     switch (id) {
@@ -1415,6 +1458,7 @@ uint16_t SPECTRUM_ListCount(uint8_t id)
         case LIST_CIV:    return (uint16_t)ARRAY_SIZE(civList);
         case LIST_CIVMIL: return (uint16_t)ARRAY_SIZE(civMilList);
         case LIST_SAT:    return (uint16_t)ARRAY_SIZE(satList);
+        case LIST_NL:     return (uint16_t)ARRAY_SIZE(nlList);
         default:          return 0;
     }
 }
@@ -1427,6 +1471,7 @@ uint32_t SPECTRUM_ListEntry(uint8_t id, uint16_t i, const char **name)
         case LIST_CIV:    e = &civList[i];   break;
         case LIST_CIVMIL: e = civMilList[i]; break;
         case LIST_SAT:    e = &satList[i];   break;
+        case LIST_NL:     e = nlList[i];     break;
         default:          if (name) *name = 0; return 0;
     }
     if (name) *name = e->n;

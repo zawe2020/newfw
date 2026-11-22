@@ -24,6 +24,7 @@ enum
     LISTSCAN_SRC_SATCOM,       // SATCOM 243-270 MHz, 25 kHz, FM + AFC
     LISTSCAN_SRC_CHANNELS,     // the memory channels of the active scan list
     LISTSCAN_SRC_RANGE,        // +-1 MHz around the VFO, the VFO's step
+    LISTSCAN_SRC_NL,           // NL LIST: Dutch airports, inbound, Dutch mil
 };
 
 void LISTSCAN_Start(uint8_t src);
