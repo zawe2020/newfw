@@ -28,9 +28,9 @@ is not in the firmware: every radio keeps and uses its own.
   - spectrum settings are saved ~1 s after a change.
 - **Main-screen scanner** (`App/app/listscan.c`): every scan except BAND SCAN
   (Quick Menu AIRBAND SCAN, CIV LIST, MIL AIR SCAN, MIL LIST, CIV+MIL LIST,
-  NL LIST (186: Dutch airports, traffic inbound to NL - SUGOL / ARTIP /
-  RIVER, ACC inbound sectors, MUAC Delta - and the Dutch military; no ATIS,
-  handling, gliding or departures),
+  NL LIST (Dutch airports, traffic inbound to NL - SUGOL / ARTIP / RIVER,
+  ACC inbound sectors, MUAC Delta - the Dutch military, gliding, ballooning
+  and air-air; no ATIS, handling or departures),
   PMR446 SCAN (16 ch), UHF SCAN (400-470, 25 kHz + 12.5 kHz centring),
   CHANNEL SCAN (memory channels of the active list, their modulation and
   name), RANGE SCAN (+-1 MHz around the VFO, its step), SATCOM SCAN
