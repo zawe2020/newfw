@@ -62,7 +62,8 @@ static uint16_t lsFloor[2] = {0xFFFF, 0xFFFF};     // VHF / UHF path
 static uint16_t OpenRssi(uint32_t f);
 #define LS_VERIFY_MS    15      // second look: RSSI + noise + glitch indicator
 #define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
-#define LS_HANG_TICKS   30      // 0.3 s quiet after a call, then ...
+#define LS_HANG_TICKS   100     // 1 s quiet after a call (a fade of a far aircraft
+                                // must not end the call), then ...
 // ... the sweep goes on in the background and the channel just heard is
 // re-measured between every LS_PRIO_EVERY steps for LS_PRIO_TICKS: the
 // reply is back on the main screen within milliseconds, and calls on
@@ -112,11 +113,12 @@ static uint32_t    lsFoundF = 0;        // sweep frequency / reading of the tune
 static uint16_t    lsFoundR = 0;
 // Silent carrier (AM): the squelch is open but nothing is said - the RSSI
 // of a voice-modulated AM carrier swings with the voice, a bare carrier
-// stays flat. 3 s flat (10 windows of 0.3 s, < 2 dB spread): back to the
-// sweep (remembered as a silent carrier, see above).
-#define LS_SILENT_WIN   30      // ticks per window
-#define LS_SILENT_SPAN  4       // raw: 2 dB
-#define LS_SILENT_WINS  10      // 3 s
+// stays flat. The chip's RSSI is averaged: calm speech can swing little -
+// 3 s under 2 dB cut real calls off. Now 8 s under 1 dB (a bare carrier
+// reads dead flat): back to the sweep (remembered as a silent carrier).
+#define LS_SILENT_WIN   40      // ticks per window
+#define LS_SILENT_SPAN  2       // raw: 1 dB
+#define LS_SILENT_WINS  20      // 8 s
 static int16_t     ssMin, ssMax;
 static uint8_t     ssTicks, ssFlat;
 static uint32_t    lsPrioF, lsPrioUntil;  // the channel just heard

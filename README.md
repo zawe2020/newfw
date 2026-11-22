@@ -54,7 +54,7 @@ is not in the firmware: every radio keeps and uses its own.
   the 15 ms second look, tuned without the squelch opening, or an AM silent
   carrier - squelch open, RSSI flat < 2 dB for 3 s) is remembered with its
   level, still measured every pass and looked at again as soon as it reads
-  2 dB stronger (a silent carrier also every 10 s). After a call: 0.3 s,
+  2 dB stronger (a silent carrier also every 10 s). After a call: 1 s,
   then the sweep goes on in the background and the channel just heard is
   re-measured between every 2 steps for 5 s (the reply).
 - **AM squelch scale**: on AM (main screen, list scanner)
@@ -86,8 +86,8 @@ is not in the firmware: every radio keeps and uses its own.
   candidate that settles under it costs one 20 ms read).
 - **AM**: the main screen uses the software AM gain servo (`ENABLE_AM_FIX`,
   `App/driver/am_fix.c`) with an RSSI noise gate; Close Call drives the same
-  servo during airband locks. The gate mutes 50 ms after the carrier drops
-  10 dB under its own level (carrier gone), else after 150 ms under the
+  servo during airband locks. The gate mutes 100 ms after the carrier drops
+  12 dB under its own level (carrier gone), else after 150 ms under the
   floor-relative level. The servo steers on the peak over 80 ms (the RSSI of
   an AM carrier follows the voice: steering on a 20 ms average pumped the
   speech), cuts at once, raises ~30 dB/s; target menu AMTarg (-100..-70 dBm,

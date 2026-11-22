@@ -85,8 +85,9 @@ static const uint8_t decay_ticks[3] = {4, 8, 16};
 #define AM_GATE_CLOSE_MARGIN 12 // <6 dB above floor: start closing
 #define AM_GATE_ABS_HYST      8 // 4 dB hysteresis on the absolute level
 #define AM_GATE_HOLD_TICKS   15 // 150 ms below threshold before muting
-#define AM_GATE_DROP        20 // 10 dB under the carrier's own level ...
-#define AM_GATE_DROP_TICKS   5 // ... for 50 ms: the carrier is gone, mute
+#define AM_GATE_DROP        24 // 12 dB under the carrier's own level ...
+#define AM_GATE_DROP_TICKS  10 // ... for 100 ms: the carrier is gone, mute
+                            // (10 dB / 50 ms muted deep fades mid-sentence)
 #define AM_FLOOR_RISE         2 // floor may rise only 1 dB per 2 s window
 
 // Absolute open level per SQL step: the AM squelch scale (radio.c,
