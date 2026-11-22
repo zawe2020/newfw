@@ -70,13 +70,7 @@ static uint16_t OpenRssi(uint32_t f);
 #define LS_PRIO_EVERY   2
 #define LS_PRIO_TICKS   500u    // 5 s
 #define LS_SKIP_N       12
-#define LS_SKIP_SHORT   1000u   // 10 s: tuned but the squelch stayed shut
 #define LS_SKIP_LONG    3000u   // 30 s: UP/DOWN skip while listening
-#define LS_SKIP_HOT     200u    // 2 s: a busy channel's tune that did not open
-#define LS_SKIP_VERIFY  50u     // 0.5 s: a candidate that failed the second look
-// (Both keep one channel - typically a busy one with a carrier under the
-// squelch - from stalling the sweep every few steps: the scan "stuttered
-// now and then".)
 #define LS_HOT_N        6       // busy channels remembered ...
 #define LS_HOT_EVERY    4       // ... re-measured between every 4 sweep steps ...
 #define LS_HOT_KEEP     30000u  // ... for 5 min after they were last heard
@@ -100,26 +94,31 @@ static uint8_t     lsHotGap = 0, lsHotNext = 0;
 static uint32_t    hotF[LS_HOT_N], hotT[LS_HOT_N];
 static uint32_t    skipF[LS_SKIP_N], skipUntil[LS_SKIP_N];
 static uint8_t     skipNext = 0;
-// Channels that keep failing the second look (a weak carrier under the Sql,
-// interference): the pause grows 0.5 -> 1 -> 2 -> 5 s while it keeps
-// failing within 10 s; it resets once the channel opens. Before, every such
-// channel stopped the sweep for the second look every pass - with several
-// of them the S1 scan stuttered and missed real calls.
-#define LS_VF_N         8
-static const uint16_t vfTicks[4] = {50, 100, 200, 500};
-static uint32_t    vfF[LS_VF_N], vfT[LS_VF_N];
-static uint8_t     vfLvl[LS_VF_N];
+// No pauses / timeouts on channels (user request). A channel that did not
+// open - failed the second look (a weak carrier under the Sql,
+// interference), or was tuned and the squelch stayed shut, or is a silent
+// carrier - is remembered with its sweep reading; it is still measured
+// every pass, and looked at again as soon as it reads 2 dB stronger than
+// that (a call starts, a stronger aircraft): no second look, no tune, no
+// stutter for the same old carrier. A silent carrier is also listened to
+// again every 10 s (voice may start on it). Forgotten once it opens.
+#define LS_NO_N         10
+#define LS_NO_RISE      4       // raw: 2 dB stronger = something changed
+#define LS_NO_SILENT_RE 1000u   // 10 s
+static uint32_t    noF[LS_NO_N], noT[LS_NO_N];
+static uint16_t    noR[LS_NO_N];
+static uint8_t     noSilent[LS_NO_N];
+static uint32_t    lsFoundF = 0;        // sweep frequency / reading of the tune
+static uint16_t    lsFoundR = 0;
 // Silent carrier (AM): the squelch is open but nothing is said - the RSSI
 // of a voice-modulated AM carrier swings with the voice, a bare carrier
-// stays flat. 3 s flat (10 windows of 0.3 s, < 2 dB spread): skip it 15 s.
+// stays flat. 3 s flat (10 windows of 0.3 s, < 2 dB spread): back to the
+// sweep (remembered as a silent carrier, see above).
 #define LS_SILENT_WIN   30      // ticks per window
 #define LS_SILENT_SPAN  4       // raw: 2 dB
 #define LS_SILENT_WINS  10      // 3 s
-static const uint16_t silTicks[4] = {500, 1000, 2000, 3000};  // 5 / 10 / 20 / 30 s
 static int16_t     ssMin, ssMax;
 static uint8_t     ssTicks, ssFlat;
-static uint32_t    silF, silT;          // the last silent carrier ...
-static uint8_t     silLvl;              // ... its pause grows if it repeats
 static uint32_t    lsPrioF, lsPrioUntil;  // the channel just heard
 static const char *lsPrioName;
 static uint8_t     lsPrioGap;
@@ -192,41 +191,50 @@ static void Skip(uint32_t f, uint32_t ticks)
     skipUntil[k] = gGlobalSysTickCounter + ticks;
 }
 
-// Heard in the last LS_HOT_KEEP: a busy channel (no automatic skips).
-static bool IsHot(uint32_t f)
+static int8_t NoFind(uint32_t f)
 {
-    for (uint8_t k = 0; k < LS_HOT_N; k++)
-        if (hotF[k] && AbsD(hotF[k], f) <= 100u &&
-            gGlobalSysTickCounter - hotT[k] <= LS_HOT_KEEP)
-            return true;
-    return false;
+    for (uint8_t k = 0; k < LS_NO_N; k++)
+        if (noF[k] && AbsD(noF[k], f) <= 100u)
+            return (int8_t)k;
+    return -1;
 }
 
-static uint32_t VerifyFailTicks(uint32_t f)
+// True: the same carrier that did not open before - skip the second look.
+static bool NoOpenKnown(uint32_t f, uint16_t r)
 {
-    uint8_t w = 0;
-    for (uint8_t k = 0; k < LS_VF_N; k++) {
-        if (vfF[k] && AbsD(vfF[k], f) <= 100u) {
-            if (gGlobalSysTickCounter - vfT[k] < 1000u) {
-                if (vfLvl[k] < 3) vfLvl[k]++;
-            } else
-                vfLvl[k] = 0;
-            vfT[k] = gGlobalSysTickCounter;
-            return vfTicks[vfLvl[k]];
+    const int8_t k = NoFind(f);
+    if (k < 0)
+        return false;
+    if (r > noR[k] + LS_NO_RISE)
+        return false;                   // stronger: look again
+    if (noSilent[k] && gGlobalSysTickCounter - noT[k] > LS_NO_SILENT_RE)
+        return false;                   // silent carrier: listen again
+    if (r + 6u < noR[k])
+        noR[k] = r;                     // faded 3 dB+: follow it down
+    return true;
+}
+
+static void NoRemember(uint32_t f, uint16_t r, bool silent)
+{
+    int8_t k = NoFind(f);
+    if (k < 0) {
+        k = 0;
+        for (uint8_t i = 0; i < LS_NO_N; i++) {
+            if (noF[i] == 0) { k = (int8_t)i; break; }
+            if ((int32_t)(noT[i] - noT[k]) < 0) k = (int8_t)i;   // oldest
         }
-        if ((int32_t)(vfT[k] - vfT[w]) < 0) w = k;      // oldest
     }
-    vfF[w] = f;
-    vfLvl[w] = 0;
-    vfT[w] = gGlobalSysTickCounter;
-    return vfTicks[0];
+    noF[k] = f;
+    noR[k] = r;
+    noSilent[k] = silent;
+    noT[k] = gGlobalSysTickCounter;
 }
 
-static void VerifyOk(uint32_t f)
+static void NoForget(uint32_t f)
 {
-    for (uint8_t k = 0; k < LS_VF_N; k++)
-        if (vfF[k] && AbsD(vfF[k], f) <= 100u)
-            vfF[k] = 0;
+    const int8_t k = NoFind(f);
+    if (k >= 0)
+        noF[k] = 0;
 }
 
 static void HotAdd(uint32_t f)
@@ -391,8 +399,10 @@ static void Tune(uint32_t f)
     gUpdateDisplay = true;
 }
 
-static void Found(uint32_t f, const char *name)
+static void Found(uint32_t f, const char *name, uint16_t r)
 {
+    lsFoundF = f;
+    lsFoundR = r;
     lsF    = Centre833(f);
     lsName = name ? name : SPECTRUM_KnownName(lsF);
     Tune(lsF);
@@ -417,12 +427,13 @@ static bool HotCheck(void)
         }
         if (Skipped(hotF[k]))
             continue;
-        if (Measure(hotF[k]) + LS_CAND_MARGIN >= OpenRssi(hotF[k])) {
+        const uint16_t r = Measure(hotF[k]);
+        if (r + LS_CAND_MARGIN >= OpenRssi(hotF[k]) && !NoOpenKnown(hotF[k], r)) {
             if (Verify(hotF[k])) {
-                Found(hotF[k], 0);
+                Found(hotF[k], 0, r);
                 return true;
             }
-            Skip(hotF[k], VerifyFailTicks(hotF[k]));
+            NoRemember(hotF[k], r, false);
         }
         return false;
     }
@@ -440,12 +451,13 @@ static void SweepTick(void)
         if (lsPrioF && (int32_t)(lsPrioUntil - gGlobalSysTickCounter) > 0 &&
             ++lsPrioGap >= LS_PRIO_EVERY) {
             lsPrioGap = 0;
-            if (!Skipped(lsPrioF) && Measure(lsPrioF) + LS_CAND_MARGIN >= OpenRssi(lsPrioF)) {
+            const uint16_t r = Skipped(lsPrioF) ? 0 : Measure(lsPrioF);
+            if (r && r + LS_CAND_MARGIN >= OpenRssi(lsPrioF) && !NoOpenKnown(lsPrioF, r)) {
                 if (Verify(lsPrioF)) {
-                    Found(lsPrioF, lsPrioName);
+                    Found(lsPrioF, lsPrioName, r);
                     return;
                 }
-                Skip(lsPrioF, VerifyFailTicks(lsPrioF));
+                NoRemember(lsPrioF, r, false);
             }
         }
         if (HotCheck())
@@ -465,12 +477,12 @@ static void SweepTick(void)
                 const uint16_t r2 = BK4819_GetRSSI();
                 if (r2 > r) r = r2;
             }
-            if (Candidate(f, r)) {
+            if (Candidate(f, r) && !NoOpenKnown(f, r)) {
                 if (Verify(f)) {
-                    Found(f, name);
+                    Found(f, name, r);
                     return;
                 }
-                Skip(f, VerifyFailTicks(f));
+                NoRemember(f, r, false);
             }
         }
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
@@ -534,9 +546,9 @@ void LISTSCAN_Tick10ms(void)
             HotAdd(lsF);
             gUpdateDisplay = true;
         } else if (++lsTimer >= LS_WAIT_TICKS) {
-            // carrier but no squelch: not for 10 s - unless it is a busy
-            // channel, which is opened every time it shows up
-            Skip(lsF, IsHot(lsF) ? LS_SKIP_HOT : LS_SKIP_SHORT);
+            // carrier but the squelch stayed shut: remember its level (no
+            // pause: it is tuned again as soon as it reads stronger)
+            NoRemember(lsFoundF, lsFoundR, false);
             lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
             EnterSweep();
         }
@@ -547,7 +559,7 @@ void LISTSCAN_Tick10ms(void)
     if (busy) {
         lsTimer = 0;
         HotAdd(lsF);
-        VerifyOk(lsF);
+        NoForget(lsFoundF);
 #ifdef ENABLE_AM_FIX
         if (gRxVfo && gRxVfo->Modulation == MODULATION_AM) {
             // silent carrier check (see LS_SILENT_*)
@@ -559,15 +571,9 @@ void LISTSCAN_Tick10ms(void)
                 ssFlat = (ssMax - ssMin < LS_SILENT_SPAN) ? (uint8_t)(ssFlat + 1u) : 0;
                 ssTicks = 0;
                 if (ssFlat >= LS_SILENT_WINS) {
-                    // 5 s, growing to 30 s while the same carrier stays silent
-                    if (silF && AbsD(silF, lsF) <= 100u && gGlobalSysTickCounter - silT < 6000u) {
-                        if (silLvl < 3) silLvl++;
-                    } else {
-                        silF = lsF;
-                        silLvl = 0;
-                    }
-                    silT = gGlobalSysTickCounter;
-                    Skip(lsF, silTicks[silLvl]);
+                    // silent carrier: remembered, listened to again in 10 s
+                    // or as soon as it reads stronger
+                    NoRemember(lsFoundF, lsFoundR, true);
                     lsPrioF = 0;
                     lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
                     EnterSweep();
@@ -641,7 +647,7 @@ void LISTSCAN_Start(uint8_t src)
     lsIdx   = 0;
     lsDisp  = LS_DISP_TICKS - 1;        // show the first channel at once
     lsPrioF  = 0;
-    silF     = 0;
+    memset(noF, 0, sizeof(noF));
     lsHotGap = 0;
     lsFloor[0] = lsFloor[1] = 0xFFFF;
     memset(hotF, 0, sizeof(hotF));
