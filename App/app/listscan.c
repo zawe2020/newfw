@@ -62,7 +62,13 @@ static uint16_t lsFloor[2] = {0xFFFF, 0xFFFF};     // VHF / UHF path
 static uint16_t OpenRssi(uint32_t f);
 #define LS_VERIFY_MS    15      // second look: RSSI + noise + glitch indicator
 #define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
-#define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
+#define LS_HANG_TICKS   30      // 0.3 s quiet after a call, then ...
+// ... the sweep goes on in the background and the channel just heard is
+// re-measured between every LS_PRIO_EVERY steps for LS_PRIO_TICKS: the
+// reply is back on the main screen within milliseconds, and calls on
+// other channels are no longer missed during a 2 s wait for it.
+#define LS_PRIO_EVERY   2
+#define LS_PRIO_TICKS   500u    // 5 s
 #define LS_SKIP_N       12
 #define LS_SKIP_SHORT   1000u   // 10 s: tuned but the squelch stayed shut
 #define LS_SKIP_LONG    3000u   // 30 s: UP/DOWN skip while listening
@@ -109,9 +115,14 @@ static uint8_t     vfLvl[LS_VF_N];
 #define LS_SILENT_WIN   30      // ticks per window
 #define LS_SILENT_SPAN  4       // raw: 2 dB
 #define LS_SILENT_WINS  10      // 3 s
-#define LS_SKIP_SILENT  1500u   // 15 s
+static const uint16_t silTicks[4] = {500, 1000, 2000, 3000};  // 5 / 10 / 20 / 30 s
 static int16_t     ssMin, ssMax;
 static uint8_t     ssTicks, ssFlat;
+static uint32_t    silF, silT;          // the last silent carrier ...
+static uint8_t     silLvl;              // ... its pause grows if it repeats
+static uint32_t    lsPrioF, lsPrioUntil;  // the channel just heard
+static const char *lsPrioName;
+static uint8_t     lsPrioGap;
 static ModulationMode_t lsChMod = MODULATION_FM;  // CHANNELS: the channel's / RANGE: the VFO's
 static char        lsChName[17];
 
@@ -425,6 +436,18 @@ static void SweepTick(void)
         SweepRegs();
 
     for (uint8_t n = 0; n < lsPerTick[lsSpeed]; n++) {
+        // the channel just heard, between every 2 steps for 5 s
+        if (lsPrioF && (int32_t)(lsPrioUntil - gGlobalSysTickCounter) > 0 &&
+            ++lsPrioGap >= LS_PRIO_EVERY) {
+            lsPrioGap = 0;
+            if (!Skipped(lsPrioF) && Measure(lsPrioF) + LS_CAND_MARGIN >= OpenRssi(lsPrioF)) {
+                if (Verify(lsPrioF)) {
+                    Found(lsPrioF, lsPrioName);
+                    return;
+                }
+                Skip(lsPrioF, VerifyFailTicks(lsPrioF));
+            }
+        }
         if (HotCheck())
             return;
         const char *name;
@@ -536,7 +559,16 @@ void LISTSCAN_Tick10ms(void)
                 ssFlat = (ssMax - ssMin < LS_SILENT_SPAN) ? (uint8_t)(ssFlat + 1u) : 0;
                 ssTicks = 0;
                 if (ssFlat >= LS_SILENT_WINS) {
-                    Skip(lsF, LS_SKIP_SILENT);
+                    // 5 s, growing to 30 s while the same carrier stays silent
+                    if (silF && AbsD(silF, lsF) <= 100u && gGlobalSysTickCounter - silT < 6000u) {
+                        if (silLvl < 3) silLvl++;
+                    } else {
+                        silF = lsF;
+                        silLvl = 0;
+                    }
+                    silT = gGlobalSysTickCounter;
+                    Skip(lsF, silTicks[silLvl]);
+                    lsPrioF = 0;
                     lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
                     EnterSweep();
                     return;
@@ -545,6 +577,10 @@ void LISTSCAN_Tick10ms(void)
         }
 #endif
     } else if (++lsTimer >= LS_HANG_TICKS) {
+        lsPrioF     = lsF;              // back to the sweep, watching it closely
+        lsPrioName  = lsName;
+        lsPrioUntil = gGlobalSysTickCounter + LS_PRIO_TICKS;
+        lsPrioGap   = 0;
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
         EnterSweep();
     }
@@ -604,6 +640,8 @@ void LISTSCAN_Start(uint8_t src)
     lsSrc   = src;
     lsIdx   = 0;
     lsDisp  = LS_DISP_TICKS - 1;        // show the first channel at once
+    lsPrioF  = 0;
+    silF     = 0;
     lsHotGap = 0;
     lsFloor[0] = lsFloor[1] = 0xFFFF;
     memset(hotF, 0, sizeof(hotF));
@@ -649,6 +687,7 @@ bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
         case KEY_DOWN:
             if (lsState != ST_SWEEP) {  // skip this call / carrier for 30 s
                 Skip(lsF, LS_SKIP_LONG);
+                lsPrioF = 0;
                 lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
                 EnterSweep();
             } else {                    // jump 10 % through the list
@@ -665,6 +704,7 @@ bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
         case KEY_SIDE1:
             if (lsState != ST_SWEEP) {  // block this frequency for good
                 SPECTRUM_AddUserBlock(lsF);
+                lsPrioF = 0;
                 lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
                 EnterSweep();
             }

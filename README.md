@@ -39,9 +39,8 @@ is not in the firmware: every radio keeps and uses its own.
   level, a progress bar and the channel name. A channel whose RSSI reaches
   the radio's own squelch open level (menu Sql, the calibration table of its
   band) and passes a second look (RSSI + noise indicator) is tuned on the
-  main screen at once; the main screen's squelch decides (0.6 s, else the
-  channel is skipped 10 s, busy channels never); after a call 2 s for the
-  reply, then on. The 6 channels heard last (5 min) are re-measured every 4
+  main screen at once; the main screen's squelch decides (0.4 s, else the
+  channel is skipped 10 s, busy channels 2 s). The 6 channels heard last (5 min) are re-measured every 4
   steps. Keys: EXIT stop (stays
   on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
   SIDE1 block the frequency for good, 7 the scan speed: S1 (default) the
@@ -56,7 +55,10 @@ is not in the firmware: every radio keeps and uses its own.
   A channel that keeps failing the second look (15 ms) pauses 0.5 / 1 / 2 /
   5 s (escalating while it keeps failing within 10 s; reset once it
   opens). AM silent carrier: squelch open but the RSSI flat (< 2 dB) for
-  3 s - no voice - the scan goes on and skips it 15 s.
+  3 s - no voice - the scan goes on and skips it 5 s (10 / 20 / 30 s if
+  the same carrier stays silent within a minute). After a call: 0.3 s,
+  then the sweep goes on in the background and the channel just heard is
+  re-measured between every 2 steps for 5 s (the reply).
 - **AM squelch scale**: on AM (main screen, list scanner)
   Sql uses 4 dB steps - open -117 + 4 x Sql dBm (Sql1 -113, Sql3 -105, Sql5
   -97, Sql8 -85, Sql9 -81), close 3 dB under; the calibration's RSSI levels
