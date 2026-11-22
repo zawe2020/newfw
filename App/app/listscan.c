@@ -44,9 +44,14 @@
 // level: a channel is a candidate from 4 dB under the Sql open level, the
 // settled second look (25 ms) must reach the open level itself.
 static const uint16_t lsSettleUs[5] = {1500, 3000, 6000, 10000, 15000};
-static const uint8_t  lsPerTick[5]  = {4, 2, 1, 1, 1};
+static const uint8_t  lsPerTick[5]  = {5, 3, 1, 1, 1};   // S1 ~500 ch/s, S2 ~300 ch/s
 static uint8_t        lsSpeed       = 1;
-#define LS_CAND_MARGIN  8       // raw (0.5 dB): 4 dB
+// The shorter the settle, the lower the quick reading comes out: the
+// candidate margin under the Sql open level grows with the speed (raw, 0.5
+// dB): S1 6 dB, S2 5, S3 4, S4 3, S5 2. The settled second look still has
+// to reach the open level itself, so a faster scan does not open on noise.
+static const uint8_t  lsCandMargin[5] = {12, 10, 8, 6, 4};
+#define LS_CAND_MARGIN  (lsCandMargin[lsSpeed])
 #define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
 #define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
 #define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
@@ -208,8 +213,11 @@ static uint16_t Measure(uint32_t f)
     BK4819_WriteRegister(BK4819_REG_30, 0);
     BK4819_WriteRegister(BK4819_REG_30, lsReg30);
     SYSTICK_DelayUs(lsSettleUs[lsSpeed]);
-    BK4819_GetRSSI();                   // first read after a retune: discard
-    return BK4819_GetRSSI();
+    // two quick reads, the higher counts: a momentary dip (AM modulation
+    // trough, the reading still settling) no longer drops a channel
+    const uint16_t a = BK4819_GetRSSI();
+    const uint16_t b = BK4819_GetRSSI();
+    return (a > b) ? a : b;
 }
 
 // The squelch's open RSSI for f in the sweep's reading. AM is heard on the

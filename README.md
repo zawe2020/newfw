@@ -45,8 +45,9 @@ is not in the firmware: every radio keeps and uses its own.
   steps. Keys: EXIT stop (stays
   on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
   SIDE1 block the frequency for good, 7 the settle time per channel (S1
-  1.5 / S2 3 (default) / S3 6 / S4 10 / S5 15 ms). A channel is a candidate
-  from 4 dB under the Sql open level (the quick reading comes out low); the
+  1.5 / S2 3 (default) / S3 6 / S4 10 / S5 15 ms; S1 ~500, S2 ~300 ch/s).
+  A channel is a candidate from 6 / 5 / 4 / 3 / 2 dB (S1..S5) under the Sql
+  open level - the quick reading (the higher of two) comes out low; the
   settled second look (25 ms) applies all three chip-squelch criteria at the
   Sql level's thresholds (RSSI, noise, glitch); a tuned channel whose squelch
   does not open within 0.4 s is skipped for 10 s.
