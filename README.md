@@ -44,13 +44,15 @@ is not in the firmware: every radio keeps and uses its own.
   reply, then on. The 6 channels heard last (5 min) are re-measured every 4
   steps. Keys: EXIT stop (stays
   on the channel), UP/DOWN skip the call (30 s) or jump 10 % while sweeping,
-  SIDE1 block the frequency for good, 7 the settle time per channel (S1
-  1.5 / S2 3 (default) / S3 6 / S4 10 / S5 15 ms; S1 ~500, S2 ~300 ch/s).
-  A channel is a candidate from 6 / 5 / 4 / 3 / 2 dB (S1..S5) under the Sql
-  open level - the quick reading (the higher of two) comes out low; the
-  settled second look (25 ms) applies all three chip-squelch criteria at the
-  Sql level's thresholds (RSSI, noise, glitch); a tuned channel whose squelch
-  does not open within 0.4 s is skipped for 10 s.
+  SIDE1 block the frequency for good, 7 the scan speed: S1 (default) the
+  F4HWN fast scan (its ENABLE_FEAT_F4HWN_SCAN_FASTER: glitch settle <= 50 us,
+  first read discarded, 6 ch per 10 ms tick ~600 ch/s, a near reading read
+  again after 350 us), S2..S6 a fixed 1.5 / 3 / 6 / 10 / 15 ms settle.
+  Candidate as F4HWN: >= 4 dB over the sweep's running noise floor (VHF /
+  UHF path, relearned each pass) and at most 8 / 6 / 5 / 4 / 3 / 2 dB
+  (S1..S6) under the Sql open level; the settled second look (25 ms) applies
+  all three chip-squelch criteria at the Sql level (RSSI, noise, glitch); a
+  tuned channel whose squelch does not open within 0.4 s is skipped for 10 s.
 - **AM squelch scale**: on AM (main screen, list scanner)
   Sql uses 4 dB steps - open -117 + 4 x Sql dBm (Sql1 -113, Sql3 -105, Sql5
   -97, Sql8 -85, Sql9 -81), close 3 dB under; the calibration's RSSI levels

@@ -38,20 +38,28 @@
 #include "ui/helper.h"
 #include "ui/ui.h"
 
-// Settle time after a retune before the RSSI read, key 7: S1 1.5 ms (the
-// spectrum's wait) / S2 3 ms (default) / S3 6 ms / S4 10 ms / S5 15 ms;
-// channels per 10 ms tick to match. The quick reading still comes out a little under the settled
-// level: a channel is a candidate from 4 dB under the Sql open level, the
-// settled second look (25 ms) must reach the open level itself.
-static const uint16_t lsSettleUs[5] = {1500, 3000, 6000, 10000, 15000};
-static const uint8_t  lsPerTick[5]  = {5, 3, 1, 1, 1};   // S1 ~500 ch/s, S2 ~300 ch/s
-static uint8_t        lsSpeed       = 1;
-// The shorter the settle, the lower the quick reading comes out: the
-// candidate margin under the Sql open level grows with the speed (raw, 0.5
-// dB): S1 6 dB, S2 5, S3 4, S4 3, S5 2. The settled second look still has
-// to reach the open level itself, so a faster scan does not open on noise.
-static const uint8_t  lsCandMargin[5] = {12, 10, 8, 6, 4};
+// Scan speed, key 7 (S1 default):
+//   S1  F4HWN fast scan (its ENABLE_FEAT_F4HWN_SCAN_FASTER): no fixed settle
+//       - the glitch indicator settles (<= 50 us), the first RSSI read is
+//       discarded - 6 channels per 10 ms tick (~600 ch/s); a reading near the
+//       candidate level is read again 350 us later (the higher counts).
+//   S2 1.5 ms / S3 3 ms / S4 6 ms / S5 10 ms / S6 15 ms settle.
+// Candidate (as F4HWN): at least 4 dB over the running noise floor of the
+// sweep (VHF / UHF path each: down at once, up 1/8 per reading, relearned
+// every pass) AND at most 8 / 6 / 5 / 4 / 3 / 2 dB (S1..S6) under the Sql
+// open level - the quicker the read, the lower it comes out. The floor
+// keeps plain noise out, the settled second look (25 ms, RSSI + noise +
+// glitch at the Sql level) decides.
+static const uint16_t lsSettleUs[6]  = {0, 1500, 3000, 6000, 10000, 15000};
+static const uint8_t  lsPerTick[6]   = {6, 4, 2, 1, 1, 1};
+static const uint8_t  lsCandMargin[6] = {16, 12, 10, 8, 6, 4};
+static uint8_t        lsSpeed        = 0;
+#define LS_SPEEDS       6
 #define LS_CAND_MARGIN  (lsCandMargin[lsSpeed])
+#define LS_FLOOR_MARGIN 8       // raw: 4 dB over the running floor
+#define LS_RECHECK_US   350
+static uint16_t lsFloor[2] = {0xFFFF, 0xFFFF};     // VHF / UHF path
+static uint16_t OpenRssi(uint32_t f);
 #define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
 #define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
 #define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
@@ -212,12 +220,38 @@ static uint16_t Measure(uint32_t f)
     BK4819_SetFrequency(f);
     BK4819_WriteRegister(BK4819_REG_30, 0);
     BK4819_WriteRegister(BK4819_REG_30, lsReg30);
+    if (lsSettleUs[lsSpeed] == 0) {
+        // F4HWN: wait for the glitch indicator only (<= 50 us), discard
+        // the first read (stale right after the retune)
+        uint8_t guard = 50;
+        while (guard-- && BK4819_GetGlitchIndicator() >= 200)
+            SYSTICK_DelayUs(1);
+        BK4819_GetRSSI();
+        return BK4819_GetRSSI();
+    }
     SYSTICK_DelayUs(lsSettleUs[lsSpeed]);
     // two quick reads, the higher counts: a momentary dip (AM modulation
     // trough, the reading still settling) no longer drops a channel
     const uint16_t a = BK4819_GetRSSI();
     const uint16_t b = BK4819_GetRSSI();
     return (a > b) ? a : b;
+}
+
+// Candidate test of a sweep reading (F4HWN's): over the running noise
+// floor of its path and near the Sql open level. Not a candidate: the
+// reading feeds the floor.
+static bool Candidate(uint32_t f, uint16_t r)
+{
+    const uint16_t open = OpenRssi(f);
+    uint16_t *fl = &lsFloor[f >= 28000000u];
+    if (*fl == 0xFFFF) {                // first reading of the pass
+        *fl = r;
+        return r >= open;
+    }
+    if (r + LS_CAND_MARGIN >= open && r >= *fl + LS_FLOOR_MARGIN)
+        return true;
+    *fl = (r < *fl) ? r : (uint16_t)((7u * *fl + r + 4u) >> 3);
+    return false;
 }
 
 // The squelch's open RSSI for f in the sweep's reading. AM is heard on the
@@ -356,8 +390,14 @@ static void SweepTick(void)
             f = ChanAt(lsIdx, &name);
         }
         if (f && !SPECTRUM_IsPermanentlyBlocked(f) && !Skipped(f)) {
-            const uint16_t r = Measure(f);
-            if (r + LS_CAND_MARGIN >= OpenRssi(f)) {
+            uint16_t r = Measure(f);
+            if (lsSettleUs[lsSpeed] == 0 && r + LS_CAND_MARGIN + 8u >= OpenRssi(f)) {
+                SYSTICK_DelayUs(LS_RECHECK_US);         // near: read again
+                BK4819_GetRSSI();
+                const uint16_t r2 = BK4819_GetRSSI();
+                if (r2 > r) r = r2;
+            }
+            if (Candidate(f, r)) {
                 if (Verify(f)) {
                     Found(f, name);
                     return;
@@ -366,6 +406,8 @@ static void SweepTick(void)
             }
         }
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+        if (lsIdx == 0)                 // a new pass: relearn the floors
+            lsFloor[0] = lsFloor[1] = 0xFFFF;
     }
 
     // The main screen shows where the sweep is (RAM only) 25 times a second:
@@ -496,6 +538,7 @@ void LISTSCAN_Start(uint8_t src)
     lsIdx   = 0;
     lsDisp  = LS_DISP_TICKS - 1;        // show the first channel at once
     lsHotGap = 0;
+    lsFloor[0] = lsFloor[1] = 0xFFFF;
     memset(hotF, 0, sizeof(hotF));
     memset(skipF, 0, sizeof(skipF));
     gListScanActive = true;
@@ -548,8 +591,9 @@ bool LISTSCAN_Key(uint8_t key, bool pressed, bool held)
                 lsDisp = LS_DISP_TICKS - 1;
             }
             break;
-        case KEY_7:                     // settle time S1 .. S5
-            lsSpeed = (uint8_t)((lsSpeed + 1u) % 5u);
+        case KEY_7:                     // scan speed S1 .. S6
+            lsSpeed = (uint8_t)((lsSpeed + 1u) % LS_SPEEDS);
+            lsFloor[0] = lsFloor[1] = 0xFFFF;
             break;
         case KEY_SIDE1:
             if (lsState != ST_SWEEP) {  // block this frequency for good
