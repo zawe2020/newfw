@@ -53,6 +53,10 @@ is not in the firmware: every radio keeps and uses its own.
   (S1..S6) under the Sql open level; the settled second look (25 ms) applies
   all three chip-squelch criteria at the Sql level (RSSI, noise, glitch); a
   tuned channel whose squelch does not open within 0.4 s is skipped for 10 s.
+  A channel that keeps failing the second look (15 ms) pauses 0.5 / 1 / 2 /
+  5 s (escalating while it keeps failing within 10 s; reset once it
+  opens). AM silent carrier: squelch open but the RSSI flat (< 2 dB) for
+  3 s - no voice - the scan goes on and skips it 15 s.
 - **AM squelch scale**: on AM (main screen, list scanner)
   Sql uses 4 dB steps - open -117 + 4 x Sql dBm (Sql1 -113, Sql3 -105, Sql5
   -97, Sql8 -85, Sql9 -81), close 3 dB under; the calibration's RSSI levels

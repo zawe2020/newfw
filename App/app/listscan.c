@@ -60,7 +60,7 @@ static uint8_t        lsSpeed        = 0;
 #define LS_RECHECK_US   350
 static uint16_t lsFloor[2] = {0xFFFF, 0xFFFF};     // VHF / UHF path
 static uint16_t OpenRssi(uint32_t f);
-#define LS_VERIFY_MS    25      // second look: RSSI + noise indicator
+#define LS_VERIFY_MS    15      // second look: RSSI + noise + glitch indicator
 #define LS_WAIT_TICKS   40      // tuned: 0.4 s for the chip squelch to open
 #define LS_HANG_TICKS   200     // 2 s quiet after a call (the reply)
 #define LS_SKIP_N       12
@@ -94,6 +94,24 @@ static uint8_t     lsHotGap = 0, lsHotNext = 0;
 static uint32_t    hotF[LS_HOT_N], hotT[LS_HOT_N];
 static uint32_t    skipF[LS_SKIP_N], skipUntil[LS_SKIP_N];
 static uint8_t     skipNext = 0;
+// Channels that keep failing the second look (a weak carrier under the Sql,
+// interference): the pause grows 0.5 -> 1 -> 2 -> 5 s while it keeps
+// failing within 10 s; it resets once the channel opens. Before, every such
+// channel stopped the sweep for the second look every pass - with several
+// of them the S1 scan stuttered and missed real calls.
+#define LS_VF_N         8
+static const uint16_t vfTicks[4] = {50, 100, 200, 500};
+static uint32_t    vfF[LS_VF_N], vfT[LS_VF_N];
+static uint8_t     vfLvl[LS_VF_N];
+// Silent carrier (AM): the squelch is open but nothing is said - the RSSI
+// of a voice-modulated AM carrier swings with the voice, a bare carrier
+// stays flat. 3 s flat (10 windows of 0.3 s, < 2 dB spread): skip it 15 s.
+#define LS_SILENT_WIN   30      // ticks per window
+#define LS_SILENT_SPAN  4       // raw: 2 dB
+#define LS_SILENT_WINS  10      // 3 s
+#define LS_SKIP_SILENT  1500u   // 15 s
+static int16_t     ssMin, ssMax;
+static uint8_t     ssTicks, ssFlat;
 static ModulationMode_t lsChMod = MODULATION_FM;  // CHANNELS: the channel's / RANGE: the VFO's
 static char        lsChName[17];
 
@@ -171,6 +189,33 @@ static bool IsHot(uint32_t f)
             gGlobalSysTickCounter - hotT[k] <= LS_HOT_KEEP)
             return true;
     return false;
+}
+
+static uint32_t VerifyFailTicks(uint32_t f)
+{
+    uint8_t w = 0;
+    for (uint8_t k = 0; k < LS_VF_N; k++) {
+        if (vfF[k] && AbsD(vfF[k], f) <= 100u) {
+            if (gGlobalSysTickCounter - vfT[k] < 1000u) {
+                if (vfLvl[k] < 3) vfLvl[k]++;
+            } else
+                vfLvl[k] = 0;
+            vfT[k] = gGlobalSysTickCounter;
+            return vfTicks[vfLvl[k]];
+        }
+        if ((int32_t)(vfT[k] - vfT[w]) < 0) w = k;      // oldest
+    }
+    vfF[w] = f;
+    vfLvl[w] = 0;
+    vfT[w] = gGlobalSysTickCounter;
+    return vfTicks[0];
+}
+
+static void VerifyOk(uint32_t f)
+{
+    for (uint8_t k = 0; k < LS_VF_N; k++)
+        if (vfF[k] && AbsD(vfF[k], f) <= 100u)
+            vfF[k] = 0;
 }
 
 static void HotAdd(uint32_t f)
@@ -366,7 +411,7 @@ static bool HotCheck(void)
                 Found(hotF[k], 0);
                 return true;
             }
-            Skip(hotF[k], LS_SKIP_VERIFY);
+            Skip(hotF[k], VerifyFailTicks(hotF[k]));
         }
         return false;
     }
@@ -402,7 +447,7 @@ static void SweepTick(void)
                     Found(f, name);
                     return;
                 }
-                Skip(f, LS_SKIP_VERIFY);
+                Skip(f, VerifyFailTicks(f));
             }
         }
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
@@ -461,6 +506,8 @@ void LISTSCAN_Tick10ms(void)
         if (busy) {
             lsState = ST_LISTEN;
             lsTimer = 0;
+            ssTicks = 0;
+            ssFlat  = 0;
             HotAdd(lsF);
             gUpdateDisplay = true;
         } else if (++lsTimer >= LS_WAIT_TICKS) {
@@ -477,6 +524,26 @@ void LISTSCAN_Tick10ms(void)
     if (busy) {
         lsTimer = 0;
         HotAdd(lsF);
+        VerifyOk(lsF);
+#ifdef ENABLE_AM_FIX
+        if (gRxVfo && gRxVfo->Modulation == MODULATION_AM) {
+            // silent carrier check (see LS_SILENT_*)
+            const int16_t r = (int16_t)((int16_t)BK4819_GetRSSI() - AM_fix_GetGain_dB() * 2);
+            if (ssTicks == 0) { ssMin = r; ssMax = r; }
+            if (r < ssMin) ssMin = r;
+            if (r > ssMax) ssMax = r;
+            if (++ssTicks >= LS_SILENT_WIN) {
+                ssFlat = (ssMax - ssMin < LS_SILENT_SPAN) ? (uint8_t)(ssFlat + 1u) : 0;
+                ssTicks = 0;
+                if (ssFlat >= LS_SILENT_WINS) {
+                    Skip(lsF, LS_SKIP_SILENT);
+                    lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
+                    EnterSweep();
+                    return;
+                }
+            }
+        }
+#endif
     } else if (++lsTimer >= LS_HANG_TICKS) {
         lsIdx = (uint16_t)((lsIdx + 1u) % lsCount);
         EnterSweep();
