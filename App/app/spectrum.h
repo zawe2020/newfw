@@ -208,6 +208,7 @@ typedef struct {
     uint16_t visited;
     uint16_t total;
     uint8_t speed;
+    const char *note;       // shown instead of the progress, or NULL
 } SpectrumListProgress;
 
 const SpectrumListProgress *SPECTRUM_ListProgress(void);

@@ -13,7 +13,9 @@ built for listening and scanning. Boot screen: **UV-K1 RADIO**.
   of measured channels and a progress bar in the center row. The bar includes
   blocked entries that the scanner skips. The normal S-meter takes that row
   during main-receiver reception. Key 7 selects one of five speeds (`S1` to
-  `S5`). Each power-on starts at the normal speed (`S1`). EXIT stops the scan.
+  `S5`). While a channel plays inside the scan, the row shows its frequency
+  and name. A key that changes a setting shows the new value there briefly.
+  Each power-on starts at the normal speed (`S1`). EXIT stops the scan.
 - **Spectrum scans** in the Quick Menu include AIRBAND SCAN (118–136.675 MHz AM),
   MIL AIR SCAN (225–400 MHz AM), PMR446, UHF survey, SATCOM, range and band
   scans. Key 7 sets the scan speed and STAR/F adjust the minimum dBm.

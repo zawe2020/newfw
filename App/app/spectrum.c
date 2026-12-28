@@ -1422,6 +1422,15 @@ static bool scanChannelPending = false;
 static SpectrumListProgress listProgress;
 static uint32_t listProgressPaintTick;
 
+// Text over the progress strip: the channel being heard (kept a moment after
+// the lock, so a short call can still be read) and, on top of that, the
+// setting a key just changed. 31 characters of the 4-pixel font fit.
+#define LIST_HEARD_TICKS 200u           // 2 s in 10 ms ticks
+#define LIST_NOTE_TICKS  150u           // 1.5 s
+static char     listHeard[32], listNote[32];
+static uint32_t listHeardTick, listNoteTick, listHeardF;
+static bool     listLowBatt;            // low battery warning already shown
+
 const SpectrumListProgress *SPECTRUM_ListProgress(void)
 {
     return listProgress.label[0] ? &listProgress : NULL;
@@ -2055,6 +2064,7 @@ static void DeInitSpectrum()
 {
     SetF(initialFreq);
     RestoreRegisters();
+    listProgress.note = NULL;
     // the spectrum drives the AGC itself: make the main screen rebuild it
     RADIO_InvalidateAGC();
     gFlagReconfigureVfos = true;
@@ -3925,6 +3935,21 @@ static void OnKeyDown(uint8_t key) {
 #endif
         break;
     case KEY_SIDE1:
+        if (scanSource == SCAN_SRC_CHANNELS)
+        {
+            // an empty list sits on the VFO frequency: nothing to block
+            if (scanChannelCount == 0)
+                break;
+            // just after a call its name is still shown: block that channel,
+            // not the one the sweep has moved on to (the sweep restarts)
+            if (!isListening && listHeard[0])
+                scanInfo.f = listHeardF;
+            const uint32_t f = isListening ? peak.f : scanInfo.f;
+            snprintf(listNote, sizeof(listNote), "BLOCKED %u.%04u",
+                     (unsigned)(f / 100000), (unsigned)(f % 100000 / 10));
+            listNoteTick = gGlobalSysTickCounter;
+            listHeard[0] = '\0';
+        }
         BlockFreq(true);    // SIDE1: user block, remembered across reboots
         break;
     case KEY_5:
@@ -4256,6 +4281,79 @@ static void Render()
     // Display blit is done incrementally (one page per tick) — see Tick().
 }
 
+// List scans: what the channel strip shows on top of the progress, or NULL.
+static const char *ListStripNote(void)
+{
+    const uint32_t now = gGlobalSysTickCounter;
+    if (listNote[0] && now - listNoteTick < LIST_NOTE_TICKS)
+        return listNote;
+    listNote[0] = '\0';
+    if (isListening)
+        listHeardTick = now;
+    if (listHeard[0] && now - listHeardTick < LIST_HEARD_TICKS)
+        return listHeard;
+    listHeard[0] = '\0';
+    return NULL;
+}
+
+// A lock opened: frequency and name of the channel for the strip.
+static void ListSetHeard(uint32_t f, uint16_t ch)
+{
+    char name[12] = "";
+    const char *n = name;
+    if (scanList)
+        n = ListAt(ch)->n;
+    else
+        SETTINGS_FetchChannelName(name, ch);
+    snprintf(listHeard, sizeof(listHeard), "%u.%04u %s",
+             (unsigned)(f / 100000), (unsigned)(f % 100000 / 10), n);
+    listHeardF = f;
+    listHeardTick = gGlobalSysTickCounter;
+    listNote[0] = '\0';
+}
+
+// List scans have no spectrum status row: show what a key changed.
+static void ListKeyNote(uint8_t key)
+{
+    static const char *const bwName[] = {"WIDE", "NARROW", "NARROWER"};
+    static const char *const airName[AIR_MODES] = {"NORM", "KA", "KAF", "AMF"};
+
+    switch (key)
+    {
+    case KEY_STAR:
+    case KEY_F:
+        snprintf(listNote, sizeof(listNote), "MIN %d dBm",
+                 (int)SPECTRUM_GetMinDbm(MinDbmContext()));
+        break;
+    case KEY_1:
+        if (!AviationScan())
+            return;
+        snprintf(listNote, sizeof(listNote), "DX %s", airDx ? "ON" : "OFF");
+        break;
+    case KEY_6:
+        if (AviationScan())
+            snprintf(listNote, sizeof(listNote), "LISTEN %s", airName[airKa % AIR_MODES]);
+        else
+            snprintf(listNote, sizeof(listNote), "FILTER %s",
+                     bwName[settings.listenBw % ARRAY_SIZE(bwName)]);
+        break;
+    case KEY_0:
+        snprintf(listNote, sizeof(listNote), "SCAN MODE %s", gModulationStr[scanBaseModulation]);
+        break;
+    case KEY_7:
+        snprintf(listNote, sizeof(listNote), "SPEED S%u", (unsigned)(scanSpeed + 1));
+        break;
+    case KEY_UP:
+    case KEY_DOWN:
+        listNote[0] = listHeard[0] = '\0';     // show the list and its progress
+        return;
+    default:
+        return;
+    }
+    listNoteTick = gGlobalSysTickCounter;
+    redrawScreen = true;
+}
+
 static bool HandleUserInput()
 {
     kbd.prev = kbd.current;
@@ -4277,8 +4375,13 @@ static bool HandleUserInput()
     if (scanSource == SCAN_SRC_CHANNELS)
     {
         const bool arrows = kbd.current == KEY_UP || kbd.current == KEY_DOWN;
-        if ((kbd.counter == 1 || (kbd.counter == 16 && arrows)) && !OnKeyDownCommon(kbd.current))
-            OnKeyDown(kbd.current);
+        if ((kbd.counter == 1 || (kbd.counter == 16 && arrows)))
+        {
+            if (!OnKeyDownCommon(kbd.current))
+                OnKeyDown(kbd.current);
+            if (isInitialized)
+                ListKeyNote(kbd.current);
+        }
         return true;
     }
 
@@ -4775,6 +4878,8 @@ static bool ChannelTryOpen(uint32_t f, uint16_t rssi, uint16_t ch)
         return true;
     ToggleRX(true);
     TuneToPeak();
+    ListSetHeard(peak.f, ch);
+    redrawScreen = true;
     return true;
 }
 
@@ -5384,11 +5489,19 @@ static void Tick()
             gNextTimeslice_500ms = false;
             BOARD_ADC_GetBatteryInfo(&gBatteryVoltages[gBatteryCheckCounter++ % 4], &gBatteryCurrent);
             BATTERY_GetReadings(false);
+            if (gLowBattery && !gLowBatteryConfirmed && !listLowBatt)
+            {
+                listLowBatt = true;
+                strcpy(listNote, "LOW BATTERY");
+                listNoteTick = gGlobalSysTickCounter;
+                redrawScreen = true;
+            }
             UI_DisplayStatus();
         }
         const uint32_t now = gGlobalSysTickCounter;
         if (redrawScreen || now - listProgressPaintTick >= 15u)
         {
+            listProgress.note = ListStripNote();
             UI_MAIN_RefreshScanProgress();
             listProgressPaintTick = now;
             redrawScreen = false;
@@ -5473,6 +5586,9 @@ void APP_RunSpectrum()
         LoadScanChannels();
         SetState(SPECTRUM);
         kbd = (KeyboardState){KEY_INVALID, KEY_INVALID, 0};
+        listNote[0] = listHeard[0] = '\0';
+        listProgress.note = NULL;
+        listLowBatt = false;
     }
     activePreset = requestedPreset;
     requestedPreset = 0;

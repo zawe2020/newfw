@@ -477,13 +477,20 @@ static bool DrawScanProgress(void)
 {
     const SpectrumListProgress *scan = SPECTRUM_ListProgress();
     if (scan == NULL || (gEeprom.KEY_LOCK && gKeypadLocked > 0) ||
-        (gLowBattery && !gLowBatteryConfirmed))
+        (gLowBattery && !gLowBatteryConfirmed && !SPECTRUM_ListScanOwnsRadio()))
         return false;
 
     // This strip shares the center row with the S-meter. Leave the VFOs,
     // their indicators and the main status line to the normal renderer.
     uint8_t *line = gFrameBuffer[3];
     memset(line, 0, LCD_WIDTH);
+
+    if (scan->note)
+    {   // channel being heard, or the setting a key just changed
+        GUI_DisplaySmallest(scan->note, 2, 25, false, true);
+        center_line = CENTER_LINE_IN_USE;
+        return true;
+    }
 
     char text[23];
     snprintf(text, sizeof(text), "%s %u/%u", scan->label,
@@ -539,7 +546,8 @@ void UI_DisplayMain(void)
     // clear the screen
     UI_DisplayClear();
 
-    if (gLowBattery && !gLowBatteryConfirmed) {
+    // (a list scan shows its own warning: the popup can't be confirmed there)
+    if (gLowBattery && !gLowBatteryConfirmed && !SPECTRUM_ListScanOwnsRadio()) {
         UI_DisplayPopup("LOW BATTERY");
         ST7565_BlitFullScreen();
         return;
